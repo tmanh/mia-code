@@ -1,0 +1,19 @@
+{
+  "registration_url": "https://developers.pinterest.com/apps/connect/",
+  "prepared_date": "2026-12-02",
+  "assumption": "The authenticated owner uses this private app only for their own Keep Up Cooking account.",
+  "fields": {
+    "App name": "Keep Up Cooking Pin Studio",
+    "Company name": "Keep Up Cooking",
+    "Company website or App link": "https://keepupcooking.com/",
+    "Link to Privacy policy": "https://keepupcooking.com/pin-studio-privacy/",
+    "App purpose": "Keep Up Cooking Pin Studio is a private desktop tool for the owner of Keep Up Cooking to prepare and schedule Pins linking to their own original articles. The owner selects the image, text, destination URL, board and publish time, and approves each Pin before scheduling. The app reads the authenticated owner’s boards to select a destination. It is not a public service and does not access other users’ accounts, manage ads or provide analytics.",
+    "Developer purpose": "Personal API access (single, personal use)",
+    "Use cases": "Pin creation & scheduling",
+    "Audience": "Creators; Businesses",
+    "Reads Pins and/or Boards Data": "Yes, mine"
+  },
+  "privacy_url_status": "Proposed URL. Publish the separate privacy draft and verify this URL before submitting.",
+  "app_icon": "pin-studio-icon-512.png",
+  "oauth_status": "Not implemented in the current app. No redirect URI is requested in this initial form."
+}

@@ -1,0 +1,25 @@
+<h1>Pin Studio Privacy Policy</h1>
+<p><strong>Last updated: 2 December 2026</strong></p>
+<p>This policy describes the private Pin Studio desktop application used by Keep Up Cooking to prepare and schedule content for its own authorized Pinterest account. It is separate from the <a href="https://keepupcooking.com/privacy-policy/">Keep Up Cooking website privacy policy</a>. Pin Studio is an internal tool and is not offered as a public service.</p>
+<h2>Who operates the app</h2>
+<p>Pin Studio is operated by the owner of Keep Up Cooking. Questions about the app and its data handling can be sent to <a href="mailto:info@keepupcooking.com">info@keepupcooking.com</a>.</p>
+<h2>Information the app uses</h2>
+<ul><li>Articles imported from the owner’s websites, including titles, excerpts, destination URLs and featured-image URLs.</li>
+<li>Images uploaded or selected by the owner, and draft Pin titles, descriptions, alternative text and scheduled publication times.</li>
+<li>Pinterest access tokens supplied by the account owner, and the IDs and names of boards returned by Pinterest to select a destination.</li>
+<li>The selected board ID, publication status, error messages and the ID returned by Pinterest for a successfully created Pin.</li></ul>
+<p>Pin Studio does not ask for or collect Pinterest passwords or session cookies. It does not collect follower lists, advertising information, account analytics or other people’s private account data.</p>
+<h2>Why this information is used</h2>
+<p>The app uses this information to display the owner’s article library, create local designs, let the owner select a board, and publish individually reviewed and approved Pins at the times chosen by the owner. Merely importing an article does not approve a Pin or start publishing.</p>
+<h2>Where information is stored</h2>
+<p>The installed Mac app stores its article library, copied images, draft Pin content, selected board IDs, schedules and publication records locally in the owner’s Mac user account, normally in <code>~/Library/Application Support/Pin Studio/</code>. A development copy can use a separate local data folder. Browser storage remembers the selected website.</p>
+<p>In the current version, access tokens entered in the app are kept in process memory for that server session and are not written to the app’s database. An owner may separately supply a token through their process environment. The app does not currently implement automatic token refresh. Board names are loaded when needed rather than stored as a persistent board directory.</p>
+<p>Local database files, exported CSV files and image files are not separately encrypted by Pin Studio. They are protected by the Mac account’s access controls and any device encryption the owner enables. The owner controls any backups or copies of this information.</p>
+<h2>Information sent to other services</h2>
+<p>When importing articles or retrieving images, the app contacts the corresponding website or image host. When Pinterest is connected, requests to Pinterest’s API use HTTPS. The app sends its access token to authenticate API requests. When publishing an approved Pin, it sends Pinterest the selected image, title, description, alternative text, destination URL and board ID.</p>
+<p>Pinterest processes data it receives under its own <a href="https://policy.pinterest.com/en/privacy-policy">privacy policy</a>. Pin Studio does not operate a separate cloud storage service for the owner’s library and does not sell, rent or share that library or Pinterest account information with advertisers or data brokers. It has no built-in analytics or advertising trackers.</p>
+<h2>Retention and deletion</h2>
+<p>Local drafts, images, imports and publication records remain on the Mac until the owner removes the app’s local data or their backups. The owner can request instructions or assistance at <a href="mailto:info@keepupcooking.com">info@keepupcooking.com</a>. Stop the local server before removing its database or image files. Closing the browser tab alone does not stop that server.</p>
+<p>To stop scheduled publication, the owner can pause publishing in the app. Access tokens can be revoked using Pinterest’s available authorization or developer tools. Stopping the server clears tokens entered for that session; tokens supplied through the environment must also be removed from that environment if no longer needed. Removing local data or uninstalling Pin Studio does not delete Pins already sent to Pinterest; those Pins must be managed on Pinterest.</p>
+<h2>Changes and contact</h2>
+<p>This policy will be updated if the app’s data handling changes, including changes to authorization or token storage. Contact: <a href="mailto:info@keepupcooking.com">info@keepupcooking.com</a>.</p>

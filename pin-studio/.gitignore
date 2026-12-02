@@ -6,3 +6,6 @@ __pycache__/
 *.jpg
 *.png
 Pin Studio.app/Contents/Resources/
+
+# Registration assets are intentional source files.
+!pinterest-setup/*.png

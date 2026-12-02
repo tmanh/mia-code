@@ -1,0 +1,96 @@
+PIN STUDIO - PINTEREST REGISTRATION KIT
+Prepared 2 December 2026 from your saved four-page Pinterest form and official documentation.
+
+YES, THIS IS THE RIGHT PAGE
+https://developers.pinterest.com/apps/connect/
+Your PDF is the developer app registration page, not a website-claiming page. It explicitly offers “Personal API access (single, personal use)”. That matches the stated use: the logged-in owner runs a private local tool for their own Pinterest account. This is a recommended category based on your intended use, not a promise of Pinterest approval. If you later serve clients or unrelated accounts, review the category and approval scope again.
+
+WHAT TO ENTER
+
+App name
+Keep Up Cooking Pin Studio
+
+Company name
+Keep Up Cooking
+
+Company website or App link
+https://keepupcooking.com/
+
+Link to Privacy policy
+https://keepupcooking.com/pin-studio-privacy/
+
+App purpose
+Keep Up Cooking Pin Studio is a private desktop tool for the owner of Keep Up Cooking to prepare and schedule Pins linking to their own original articles. The owner selects the image, text, destination URL, board and publish time, and approves each Pin before scheduling. The app reads the authenticated owner’s boards to select a destination. It is not a public service and does not access other users’ accounts, manage ads or provide analytics.
+
+Developer purpose
+Personal API access (single, personal use)
+
+Use cases
+Pin creation & scheduling
+
+Audience
+Creators; Businesses
+
+Reads Pins and/or Boards Data
+Yes, mine
+
+App icon: upload pin-studio-icon-512.png (optional in the saved form; prepared for you). It contains no Pinterest logo or wordmark.
+Use Creators and Businesses for the owner who creates blog content and promotes their own business. Leave unrelated use cases unchecked. Do not select MCP or AI connector: Pin Studio itself is not one, even though an AI assistant helped build it.
+
+IMPORTANT CORRECTIONS TO THE SAVED FORM
+- Include the company name in the app name: Keep Up Cooking Pin Studio.
+- Use https://keepupcooking.com/ instead of the http address in the PDF.
+- Change Reads Pins and/or Boards Data from No to Yes, mine. The app calls GET /boards for the authenticated account.
+- Do not use localhost for the company website or the privacy-policy link.
+
+PRIVACY POLICY - BEFORE SUBMITTING
+privacy-policy.wordpress.html is a separate app policy draft written against the CURRENT app implementation. Your existing blog policy at https://keepupcooking.com/privacy-policy/ says it applies only to the website and does not describe Pin Studio.
+Review the new policy and verify that info@keepupcooking.com is actively monitored, then publish it as a separate WordPress page with slug pin-studio-privacy. The proposed URL in this kit is not a live page until it has been published and checked while signed out. A draft preview URL is not sufficient for the form. Preserve the existing blog policy.
+The optional app-overview.wordpress.html explains what Pin Studio is and its current integration status. Your existing blog homepage is already a suitable company website; this extra overview is optional.
+
+WHAT REMAINS FOR YOU
+1. Sign in as the actual Pinterest account owner, using the business account and its verified email.
+2. Review and publish the app privacy page. Verify the public URL works without a WordPress login.
+3. Fill the form using these values. Confirm the company name matches your actual operating brand; do not invent a registered legal entity.
+4. Complete reCAPTCHA yourself and submit after reviewing Pinterest’s terms.
+5. Wait for the access decision. No approval or access tier is guaranteed.
+
+AFTER PINTEREST APPROVES THE APP
+This initial form has NO redirect-URI, App ID or secret fields. Those are later setup steps.
+- Pinterest will make the App ID and secret available in Manage/Configure after approval.
+- Pin Studio still needs an OAuth sign-in implementation. The current connection form accepts an existing token only; it cannot yet complete sign-in or refresh tokens.
+- Proposed local callback for that implementation: http://localhost:8765/oauth/pinterest/callback . This is a RESERVED DESIGN VALUE, not a working endpoint today. Register the actual implemented callback later, and use an exact match. Pinterest documents localhost for testing; that does not establish production approval for every local setup.
+- Current operations need boards:read and pins:write. Do not request advertising, analytics or unrelated permissions. If Pinterest’s selected endpoints require additional permissions at setup time, review the endpoint documentation then.
+- A production-limited dashboard test token is read-only for Pins/Boards; a sandbox token cannot publish publicly.
+- The current official access-tier documentation says Trial-created Pins are visible only to their creator. Standard access is the documented route to public production publishing. The Personal API access selection does not, by itself, establish an exemption; check the tier actually granted to this app.
+- A later Standard-access review asks for a real demo showing OAuth authorization and a live API action. No demo video is requested in your initial saved form. Do not submit a staged or invented recording as proof of a working connection.
+
+LATER REVIEW VIDEO OUTLINE
+When OAuth is actually implemented and approved testing access exists:
+1. Show the real local app and its identity.
+2. Start Connect with Pinterest and show Pinterest’s consent screen and requested permissions.
+3. Return to the app and show the authenticated account’s boards.
+4. Choose one owned article and image, edit the Pin, choose a board and time, and explicitly approve it.
+5. Enable publishing and demonstrate an authorized API result in the permitted test environment.
+6. Show the resulting Pin in that environment and explain Trial visibility limits. Keep secrets and tokens out of the recording.
+
+CURRENT APP FACTS USED FOR THE POLICY
+- Local SQLite and images; no cloud library or analytics service.
+- Article imports from owned websites; boards loaded from Pinterest on demand.
+- Selected board IDs and published Pin IDs retained locally to track chosen publications.
+- Manually entered access tokens live in server memory; optional process environment tokens are supported. No automatic refresh or persistent token vault exists in the current build.
+- Each Pin needs explicit approval. Closing the tab does not stop the local scheduler; pause publishing to stop future sends.
+- The app currently has no one-click local-library deletion or OAuth revocation control. Do not claim those features in an application.
+
+SOURCES
+Your source: pin-studio/Pinterest Developers _ Connect App.pdf (all four pages reviewed).
+Register an app: https://developers.pinterest.com/docs/getting-started/connect-app/
+Access tiers and review: https://developers.pinterest.com/docs/key-concepts/access-tiers/
+OAuth and scopes: https://developers.pinterest.com/docs/getting-started/set-up-authentication-and-authorization/
+Test-token limitations: https://developers.pinterest.com/docs/developer-tools/quickstart-tools/
+Existing website policy and published contact email checked through the connected Keep Up Cooking WordPress account. No Pinterest registration was submitted and no public page was published by creating this kit.
+
+WORDPRESS DRAFTS PREPARED
+Privacy policy (required before submission): https://keepupcooking.com/wp-admin/post.php?post=18943&action=edit
+Optional app overview: https://keepupcooking.com/wp-admin/post.php?post=18944&action=edit
+Both were saved as drafts and are not public. The existing blog policy was not changed.

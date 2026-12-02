@@ -23,15 +23,43 @@ python3 server.py
 
 Open http://localhost:8765. Install Pillow if needed with `python3 -m pip install --user -r requirements.txt`.
 
-## Workflow
+## CSV bulk publishing (first version)
 
-1. Choose Keep Up Cooking, Mia Wanders, or add another website in Connections.
-2. Import an individual article URL, or click **Import all WordPress articles** to bring in every published post. The app fetches pages automatically and shows progress. Keep the browser tab open. You can stop after the current page; saved articles are kept, and running again refreshes existing articles without duplicates. Importing one page at a time is also available under the expandable option.
-3. Create a draft from an article. The initial text uses the article title and excerpt; review and edit it.
-4. Upload an existing design, or create a portrait template using the article featured image. Three color palettes are available. An uploaded photo can also be used as the template source.
-5. Edit title, description, destination URL, alt text, board ID, and publish time. Times use your Mac browser's timezone and are stored as UTC.
-6. Approve and schedule. In Schedule, enable publishing when ready. Approval alone does not turn publishing on.
-7. Export the entire library as CSV at any time. Images are in `data/images`.
+No Pinterest developer app or Pinterest token is needed for this workflow. In Pinterest, first check that your business account offers **Settings → Import content → Upload .csv**.
+
+1. Select the website and import its articles.
+2. In **Seasons**, create named exact start/end date ranges. Choose whether each repeats every year. Yearly ranges can cross New Year (for example November 15 to January 5); specific-year ranges use the complete dates. Both endpoints are included.
+3. In **Articles → Season / blacklist**, assign tags or blacklist an article. No tags means year-round. Multiple tags allow any matching range. Blacklisting overrides all seasons. Rules persist through article re-imports.
+4. Create a Pin, upload an image or generate a design, edit its title (100 characters), description (500 characters), article link and optional keywords. Enter the Pinterest **board name**, with `/section` if desired, rather than a board ID.
+5. Host the finished image: either use an existing direct public image URL, or connect WordPress and click **Upload image to WordPress**. Using a URL downloads a local preview; merely typing a URL does not replace the image until you click **Use this URL**. Replacing or generating an image clears its hosted URL so an old design is never exported accidentally.
+6. Choose a future publish time and **Approve for CSV**. Times are stored in UTC; seasonal eligibility uses America/New_York (Eastern Time), including automatic EST/EDT changes. An out-of-season Pin cannot be approved.
+7. In **Bulk upload**, select approved Pins and create a batch of **1–200 Pins**. The app checks article rules again and blocks duplicate images. The batch is a snapshot: its Pins are locked so the file cannot drift from the queue.
+8. Download the batch CSV and upload it in Pinterest before its earliest scheduled time. Pinterest reads the public images and handles the schedule. Pin Studio does not submit the CSV itself or publish these Pins via its old API scheduler.
+9. After Pinterest accepts the file, click **I uploaded this**. This is your own confirmation, not a result read from Pinterest. Do not upload the same batch twice. Use **Discard (not uploaded)** only if the file was never uploaded; it returns its Pins to draft so you can edit them. A batch that has passed a scheduled time is blocked until discarded/rescheduled.
+
+CSV columns: `Title`, `Media URL`, `Pinterest board`, `Thumbnail` (blank for images), `Description`, `Link`, `Publish date` (UTC), `Keywords`. Alt text remains in the local library because Pinterest does not document an alt-text CSV field. The old **Back up library as CSV** export is a backup, not a Pinterest upload file.
+
+Changing a blacklist or season removes approval from affected ready/scheduled Pins and can block another download of an old batch. It cannot change a CSV already on your computer or a schedule already uploaded to Pinterest. Cancel or edit those Pins in Pinterest yourself.
+
+Images are not deleted automatically after 2–3 days. Keep their public URLs available through the publication dates; Pinterest does not document a guaranteed safe deletion window for CSV imports.
+
+## Removing Pins
+
+Every Pin card in **Pin library** has a **Remove** button. Removal moves the local record into the **Removed** tab, where **Restore** brings it back. Articles, image files and WordPress media are kept. Unexported Pins return to draft and must be approved again after restoration. Removing a local API-scheduled Pin stops that local schedule. A Pin currently publishing cannot be removed until the request completes.
+
+Exported, uploaded and published records retain their status and immutable CSV history when removed. Removal does not cancel an already exported CSV or delete anything on Pinterest, and archived publication records still prevent duplicate exports. Manage actual Pinterest posts and schedules on Pinterest.
+
+You can ask the assistant in this Codex workspace to prepare batches directly in the running local app as drafts: identify the website/articles, image source, intended boards and date range. Review the drafts before approving/exporting. Pin Studio does not currently have an in-app Codex generation button; it would need a separate local Codex integration.
+
+## WordPress image hosting
+
+In **Connections**, enter the site's WordPress username and an **Application Password** created at **WordPress → Users → Profile → Application Passwords**. Use HTTPS and a WordPress user permitted to upload media. Do not use the normal account password.
+
+Credentials are held in memory for the server session, never returned by `/api/state` and never written to SQLite. Reconnect after restarting the app. You can avoid this connection by hosting images yourself and using their public URLs. Each upload is an explicit action and makes the finished design public in the WordPress media library; it does not add the image to an article's content. Identical images uploaded from this app to the same site are reused locally to avoid extra uploads. Existing image availability can change outside the app; check your hosting if Pinterest rejects an import.
+
+## Existing direct-API Pins
+
+Existing drafts remain in the legacy API workflow. The editor offers **Switch to CSV**, after which you supply a board name and a public image URL. Pins with uncertain publishing outcomes must be checked on Pinterest first. Direct-API publishing still requires a valid Pinterest token and permission. Its publishing switch does not send CSV Pins. Once a CSV is accepted by Pinterest, your Mac does not need to stay awake for that batch's schedule.
 
 ## HTML workspace
 
@@ -40,8 +68,8 @@ The GUI is served at **http://localhost:8765** by `server.py`. Start the app usi
 - **Pin library:** browse image cards, search titles and descriptions, and filter drafts, scheduled pins, published pins, or pins needing attention.
 - **Articles:** browse article photos and excerpts, search your imported content, and create a draft from an article.
 - **Schedule:** use the monthly calendar or chronological list to review pins. The Today button returns to the current month. Publishing is paused until you explicitly enable it; this switch applies to all websites.
-- **Pin editor:** upload an image or choose a template palette, edit metadata, see character counts and a scheduling checklist, and save or approve. Scheduled pins can be returned to draft. Published pins are read-only.
-- **Connections:** connect each website’s Pinterest account, add websites, and export your library.
+- **Pin editor:** upload an image or choose a template palette, edit metadata, see character counts and a scheduling checklist, and save or approve. Scheduled pins can be returned to draft. Exported, uploaded and published Pins are read-only.
+- **Connections:** connect WordPress image hosting, add websites, and back up your library. The legacy direct Pinterest token form is under Advanced.
 
 The responsive layout supports narrow screens, keyboard navigation, and reduced motion. The interface uses system fonts and does not need a font service. Article photos, imports, and Pinterest operations still require an internet connection.
 
@@ -73,7 +101,7 @@ The app calls Pinterest v5 `GET /boards` and `POST /pins`, uploading images as J
 
 ## Current scope
 
-This first version includes multi-site article import, local template rendering, image upload/replacement, editable metadata, approval, persistent queue, scheduling, Pinterest publishing integration, and CSV export. It does not yet include AI image/copy generation, folder auto-matching, OAuth sign-in/token refresh, analytics, or a macOS background service. It does not import or alter BlogToPin's queue.
+This version includes multi-site article import, local template rendering, public-image linking, optional WordPress media uploads, editable metadata, exact seasonal date ranges, per-article blacklists, approval, persistent queue, tracked Pinterest CSV batches of up to 200 Pins, and the earlier direct-API publishing integration. It does not yet include AI image/copy generation, folder auto-matching, OAuth sign-in/token refresh, analytics, or a macOS background service. It does not import or alter BlogToPin's queue.
 
 ## Tests
 
@@ -82,3 +110,17 @@ python3 -m unittest discover -s tests -v
 ```
 
 Tests use an isolated temporary database and mock Pinterest. They never publish real pins.
+
+## CSV and hosting references
+
+- https://help.pinterest.com/en/business/article/bulk-upload-video-pins
+- https://developer.wordpress.org/rest-api/reference/media/
+- https://developer.wordpress.org/rest-api/using-the-rest-api/authentication/
+
+Tests use isolated databases, including an older-schema migration fixture, and mock outbound WordPress/Pinterest requests. They never upload real media or create real Pins.
+
+## New York scheduling timezone
+
+The editor, library, calendar and seasonal eligibility use **America/New_York** regardless of the Mac/browser timezone. Enter New York wall-clock time; the server converts it to UTC for storage and Pinterest CSV export. EST/EDT changes are automatic. A nonexistent spring-forward time is rejected. A newly entered time in the repeated fall-back hour uses its first occurrence; saving an unchanged existing time preserves its original exact instant.
+
+The timezone migration updates existing Pin timezone metadata and rechecks seasonal approvals. It preserves all existing `scheduled_at` instants and exported CSV snapshots. Existing times display in New York time; edit a future Pin if you want to move its actual publication time.
