@@ -1,0 +1,38 @@
+#!/bin/zsh -f
+# LaunchServices can start script apps under Rosetta. Pillow's native
+# extension must run with the same architecture as the installed package.
+if [[ "$(/usr/sbin/sysctl -in sysctl.proc_translated 2>/dev/null)" == 1 ]]; then
+  exec /usr/bin/arch -arm64 /bin/zsh -f "$0" "$@"
+fi
+# Finder has a different environment from Terminal. Prefer actual Python
+# installations over Apple's /usr/bin/python3 developer-tools shim.
+STUDIO_DIR="${0:A:h:h}/Resources/runtime"
+export PIN_STUDIO_DATA="${PIN_STUDIO_DATA:-$HOME/Library/Application Support/Pin Studio}"
+STUDIO_LOG="${TMPDIR:-/tmp}/pin-studio-startup.log"
+exec >>"$STUDIO_LOG" 2>&1
+print -r -- "Pin Studio startup: $(/bin/date)"
+# Do not inherit settings for an unrelated Python installation.
+unset PYTHONHOME PYTHONPATH PYTHONNOUSERSITE PYTHONUSERBASE
+for STUDIO_PYTHON in \
+  "$STUDIO_DIR/.venv/bin/python3" \
+  /Library/Developer/CommandLineTools/usr/bin/python3 \
+  /opt/homebrew/bin/python3 \
+  /usr/local/bin/python3 \
+  /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
+  "$HOME/anaconda3/bin/python3" \
+  "$HOME/miniconda3/bin/python3" \
+  /opt/anaconda3/bin/python3 \
+  /usr/bin/python3; do
+  if [[ -x "$STUDIO_PYTHON" ]]; then
+    print -r -- "Checking $STUDIO_PYTHON"
+    if "$STUDIO_PYTHON" -c 'from PIL import Image' ; then
+      print -r -- "Starting with $STUDIO_PYTHON"
+      exec "$STUDIO_PYTHON" "$STUDIO_DIR/launch.py"
+    fi
+  fi
+done
+/usr/bin/osascript - "$STUDIO_LOG" <<'APPLESCRIPT'
+on run argv
+  display dialog "Pin Studio could not access a Python installation with Pillow. Startup details are saved here:" & return & return & (item 1 of argv) with title "Pin Studio could not start" buttons {"OK"} default button "OK" with icon caution
+end run
+APPLESCRIPT

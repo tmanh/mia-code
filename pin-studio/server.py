@@ -37,17 +37,35 @@ def one(sql,args=()):
  return r[0]
 def uid():return uuid.uuid4().hex
 
-def http(url,payload=None,headers=None):
+def http(url,payload=None,headers=None,include_headers=False):
  req=Request(url,data=payload,headers={'User-Agent':'LocalPinStudio/1.0',**(headers or {})})
  with urlopen(req,timeout=40) as r:
   raw=r.read(15_000_001)
   if len(raw)>15_000_000:raise ValueError('Response too large')
-  return raw
+  return (raw,dict(r.headers)) if include_headers else raw
 
 def public_url(url):
  p=urlparse(url)
  if p.scheme not in ('http','https') or not p.hostname or p.username:raise ValueError('Enter an http(s) URL')
  return url
+def website_key(url):
+ p=urlparse(url)
+ return (p.hostname.lower().removeprefix('www.'),p.port if p.port not in (80,443) else None,p.path.rstrip('/'))
+
+def add_site(name,url):
+ name=str(name).strip();url=public_url(str(url).strip()).rstrip('/')
+ if not name:raise ValueError('Enter a website name')
+ key=website_key(url)
+ # Reuse an existing workspace rather than exposing a database constraint.
+ with LOCK:
+  with db() as c:
+   for site in c.execute('SELECT * FROM sites').fetchall():
+    if website_key(site['url'])==key:
+     return {'id':site['id'],'name':site['name'],'existing':True}
+   sid=uid()
+   c.execute('INSERT INTO sites VALUES(?,?,?,?)',(sid,name,url,sid))
+ return {'id':sid,'name':name,'existing':False}
+
 class Meta(HTMLParser):
  def __init__(self):super().__init__();self.meta={};self.title='';self.in_title=False
  def handle_starttag(self,tag,attrs):
@@ -69,14 +87,39 @@ def save_article(site_id,url,title,description,image):
  with db() as c:
   c.execute('INSERT INTO articles VALUES(?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET title=excluded.title,description=excluded.description,image_url=excluded.image_url',(uid(),site_id,url,clean(title),clean(description)[:800],image))
  return one('SELECT * FROM articles WHERE url=?',(url,))
-def import_wp(site_id,page):
+def import_wp(site_id,page,with_progress=False):
  site=one('SELECT * FROM sites WHERE id=?',(site_id,))
- url=site['url'].rstrip('/')+'/wp-json/wp/v2/posts?'+urlencode({'per_page':30,'page':page,'_embed':1})
- posts=json.loads(http(url));result=[]
+ query={'per_page':30,'page':page,'_embed':1}
+ if with_progress:query.update({'orderby':'id','order':'asc'})
+ url=site['url'].rstrip('/')+'/wp-json/wp/v2/posts?'+urlencode(query)
+ headers={}
+ try:
+  if with_progress:
+   raw,headers=http(url,include_headers=True)
+  else:raw=http(url)
+ except HTTPError as error:
+  # Without pagination headers, the first page past the end is a normal stop.
+  if with_progress and page>1 and error.code==400:
+   try:code=json.loads(error.read(10000)).get('code')
+   except Exception:code=None
+   if code=='rest_post_invalid_page_number':
+    return {'articles':[],'page':page,'total_pages':None,'total_articles':None,'done':True}
+  raise
+ posts=json.loads(raw)
+ if not isinstance(posts,list):raise ValueError('This website did not return a WordPress article list')
+ result=[]
  for p in posts:
-  media=p.get('_embedded',{}).get('wp:featuredmedia',[{}])[0]
+  media=(p.get('_embedded',{}).get('wp:featuredmedia') or [{}])[0]
+  if not isinstance(media,dict):media={}
   result.append(save_article(site_id,p['link'],p['title']['rendered'],p.get('excerpt',{}).get('rendered',''),media.get('source_url','')))
- return result
+ if not with_progress:return result
+ headers={k.lower():v for k,v in headers.items()}
+ def total(key):
+  try:return max(0,int(headers[key]))
+  except (KeyError,ValueError,TypeError):return None
+ pages=total('x-wp-totalpages')
+ return {'articles':result,'page':page,'total_pages':pages,'total_articles':total('x-wp-total'),
+         'done':not posts or (page>=pages if pages is not None else len(posts)<30)}
 
 def image_save(raw):
  if len(raw)>15_000_000:raise ValueError('Image must be under 15 MB')
@@ -201,10 +244,9 @@ class Handler(BaseHTTPRequestHandler):
    if n>22_000_000:raise ValueError('Upload is too large')
    a=json.loads(self.rfile.read(n));path=urlparse(self.path).path
    if path=='/api/site':
-    url=public_url(a['url']).rstrip('/');sid=uid()
-    with db() as c:c.execute('INSERT INTO sites VALUES(?,?,?,?)',(sid,a['name'],url,sid))
-    result={'id':sid}
+    result=add_site(a.get('name',''),a.get('url',''))
    elif path=='/api/import':result=import_url(a['site'],a['url'])
+   elif path=='/api/import-wp-page':result=import_wp(a['site'],max(1,int(a.get('page',1))),with_progress=True)
    elif path=='/api/import-wp':result=import_wp(a['site'],max(1,int(a.get('page',1))))
    elif path=='/api/create':result=create_pin(one('SELECT * FROM articles WHERE id=?',(a['article'],)))
    elif path=='/api/connect':

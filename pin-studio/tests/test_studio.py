@@ -21,6 +21,21 @@ class StudioTests(unittest.TestCase):
  def enable(self):
   s.TOKENS['KUC']='fake'
   with s.db() as c:c.execute("INSERT INTO settings VALUES('publishing','true')")
+ def test_existing_site_is_selected_without_duplicates(self):
+  for url in ['https://keepupcooking.com','https://KEEPUPCOOKING.com/','http://www.keepupcooking.com/']:
+   result=s.add_site('My blog',url)
+   self.assertTrue(result['existing']);self.assertEqual(result['id'],'KUC')
+  self.assertEqual(len(s.rows('SELECT * FROM sites WHERE id=?',('KUC',))),1)
+  self.assertEqual(s.one('SELECT * FROM sites WHERE id=?',('KUC',))['name'],'Keep Up Cooking')
+  with self.assertRaises(ValueError):s.add_site('  ','https://example.com')
+ def test_new_site_can_be_added_once(self):
+  result=s.add_site('A new blog','https://unique-example.com/')
+  try:
+   self.assertFalse(result['existing'])
+   again=s.add_site('Different name','https://unique-example.com')
+   self.assertTrue(again['existing']);self.assertEqual(result['id'],again['id'])
+  finally:
+   with s.db() as c:c.execute('DELETE FROM sites WHERE id=?',(result['id'],))
  def test_image_normalization_and_template(self):
   p=self.pin();name=s.draw_template(Image.open(s.ASSETS/p['image']),'A very lovely recipe worth cooking','https://keepupcooking.com/test/','forest')
   with Image.open(s.ASSETS/name) as im:self.assertEqual(im.size,(1000,1500))
