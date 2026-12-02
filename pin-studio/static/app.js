@@ -52,7 +52,81 @@ function updateEditor(){
  if(csv)checks.splice(1,0,['Hosted image',!!editing?.media_url]);
  $('#readiness').innerHTML=checks.map(([label,ready])=>`<span class="${ready?'ready':''}">${ready?'✓':'○'} ${label}</span>`).join('');
  if(editing?.image)$('#preview img')?.setAttribute('alt',$('#alt_text').value);
+ updateImageHosting();
 }
+
+function updateImageHosting(){
+ if(!editing)return;
+ const locked=['published','publishing','exported','uploaded'].includes(editing.status);
+ const hosted=!!editing.media_url,connected=!!state.wp_connected?.[editing.site_id];
+ const owned=hosted&&editing.wp_upload_owned;
+ $('#upload').disabled=locked||owned;$('#generate').disabled=locked||owned;
+ $('#use-media').disabled=locked||owned;
+ $('#image-replace-hint').textContent=owned?'Remove the public upload before replacing this design. Your local artwork will stay saved.':'';
+ $('#image-hosting-status').textContent=hosted?'Uploaded · public image ready':editing.image?'Local only · not uploaded':'No image yet';
+ $('#image-hosting-status').className='hosting-status'+(hosted?' hosted':'');
+ $('#wp-connection-status').textContent=connected?(state.wp_remembered?.[editing.site_id]?'WordPress connected · remembered in Keychain':'WordPress connected for this session'):'Connect WordPress once to upload from here.';
+ $('#wp-connect-editor').hidden=connected;$('#wp-connect-editor').disabled=locked;
+ $('#wp-upload').textContent=hosted?'Image already uploaded':'Upload image to WordPress';
+ $('#wp-upload').disabled=locked||hosted||!editing.image;
+ $('#wp-remove-image').hidden=!hosted||!editing.wp_upload_owned;
+ $('#wp-remove-image').disabled=locked;
+ $('#download-design').hidden=!editing.image_webp;
+ $('#download-design').href='/images/'+encodeURIComponent(editing.image_webp||'');
+ $('#download-design').download='pin-studio-design.webp';
+}
+
+let wordpressConnectionSite,wordpressAuthorization,wordpressAuthTimer;
+function clearWordpressAuthorization(cancel=false){
+ clearTimeout(wordpressAuthTimer);
+ const previous=wordpressAuthorization;wordpressAuthorization=null;
+ if(cancel&&previous)api('wp-auth-cancel',{state:previous.state}).catch(()=>{});
+ $('#wp-setup-link').disabled=false;$('#wp-auth-continue').hidden=true;
+}
+async function pollWordpressAuthorization(token){
+ if(wordpressAuthorization?.state!==token)return;
+ try{
+  const result=await api('wp-auth-status?state='+encodeURIComponent(token));
+  if(wordpressAuthorization?.state!==token)return;
+  if(result.status==='connected'){
+   clearWordpressAuthorization();$('#wp-connect-dialog').close();await refresh();updateImageHosting();
+   toast(result.warning||'WordPress connected. Images stay local until you click Upload image to WordPress.');return;
+  }
+  if(['failed','cancelled','expired'].includes(result.status)){
+   clearWordpressAuthorization();$('#wp-auth-status').textContent='';
+   $('#wp-connect-error').textContent=result.error||(result.status==='cancelled'?'Connection cancelled. Click Connect with WordPress to try again.':'Connection setup expired. Please try again.');return;
+  }
+  $('#wp-auth-status').textContent=result.status==='connecting'?'WordPress approved. Checking the connection…':'Waiting for you to approve Pin Studio in WordPress…';
+ }catch(error){$('#wp-auth-status').textContent='Waiting for the local app connection. Retrying…';}
+ wordpressAuthTimer=setTimeout(()=>pollWordpressAuthorization(token),1500);
+}
+function openWordpressConnect(siteId=site){
+ clearWordpressAuthorization(true);
+ const website=state.sites.find(s=>s.id===siteId);wordpressConnectionSite=siteId;
+ $('#wp-connect-site').textContent=website.name;
+ $('#wp-profile-link').href=website.url.replace(/\/$/,'')+'/wp-admin/profile.php#application-passwords-section';
+ $('#wp-connect-error').textContent=state.wp_connection_errors?.[siteId]||'';
+ $('#wp-auth-status').textContent='';$('#wp-manual-connection').open=false;
+ $('#wp-user').value='';$('#wp-password').value='';
+ $('#wp-remember-label').hidden=!state.wp_keychain_available;
+ $('#wp-remember').checked=!!state.wp_keychain_available;
+ $('#wp-connect-dialog').showModal();
+}
+$('#wp-setup-link').onclick=()=>{
+ if(action.running||wordpressAuthorization)return;
+ const popup=window.open('about:blank','pin-studio-wordpress','popup,width=760,height=850');
+ if(popup)popup.opener=null;
+ action(async()=>{
+  $('#wp-connect-error').textContent='';$('#wp-setup-link').disabled=true;
+  try{
+   const flow=await api('wp-auth-start',{site:wordpressConnectionSite,remember:$('#wp-remember').checked});
+   wordpressAuthorization=flow;
+   $('#wp-auth-continue').href=flow.authorization_url;
+   if(popup)popup.location.href=flow.authorization_url;else $('#wp-auth-continue').hidden=false;
+   await pollWordpressAuthorization(flow.state);
+  }catch(error){if(popup)popup.close();clearWordpressAuthorization();$('#wp-connect-error').textContent=error.message;}
+ });
+};
 function newYorkParts(value){
  return Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:SCHEDULE_ZONE,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(new Date(value)).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));
 }
@@ -181,7 +255,7 @@ function setupCsvEditor(immutable){
 }
 function renderConnections(){
  const website=state.sites.find(s=>s.id===site);
- $('#content').innerHTML=`<div class="panel"><h2>CSV publishing needs no Pinterest token</h2><p>Prepare your Pins, approve them, then open Bulk upload. Download a CSV and upload it in Pinterest → Settings → Import content.</p><p>Images must be public. Use an existing image URL in the editor, or connect WordPress below to upload finished designs.</p></div><div class="panel"><h2>WordPress image hosting</h2><p>${state.wp_connected?.[site]?'WordPress is connected for this server session.':'Connect this website to upload finished Pin images to its media library.'} Uploads are public and are kept until you remove them yourself.</p>${state.wp_connected?.[site]?'<button type="button" id="wp-disconnect">Disconnect WordPress</button>':`<form id="wp-connect-form"><label>WordPress username<input id="wp-user" autocomplete="username" required></label><label>Application password<input id="wp-password" type="password" autocomplete="off" required placeholder="Use an application password, not your login password"></label><p class="hint">In <a href="${esc(website.url)}/wp-admin/profile.php" target="_blank" rel="noreferrer">WordPress → Users → Profile</a>, create an Application Password named Pin Studio. It is kept in memory for this session and cleared when the server stops.</p><button class="primary">Connect WordPress</button></form>`}</div><div class="panel"><h2>Add another website</h2><p>Keep Up Cooking and Mia Wanders are already included in the Website menu.</p><form id="site-form"><label>Website name<input id="site-name" required></label><label>Website URL<input id="site-url" type="url" required placeholder="https://your-blog.com"></label><button>Add website</button></form></div><details class="panel"><summary>Advanced: existing direct Pinterest API connection</summary><p>This is for the earlier API workflow, separate from CSV exports. A working publishing token and Pinterest app approval are required.</p><form id="connect-form"><label>Access token<input id="access-token" type="password" autocomplete="off" required></label><button>Connect & load boards</button></form></details><div class="panel"><h2>Back up your library</h2><p>This backup contains all local Pin records. To upload to Pinterest, use a prepared batch from Bulk upload instead.</p><a href="/api/export" download="pins-backup.csv">Download library backup</a></div>`;
+ $('#content').innerHTML=`<div class="panel"><h2>CSV publishing needs no Pinterest token</h2><p>Prepare your Pins, approve them, then open Bulk upload. Download a CSV and upload it in Pinterest → Settings → Import content.</p><p>Images must be public. Use an existing image URL in the editor, or connect WordPress below to upload finished designs.</p></div><div class="panel"><h2>WordPress image hosting</h2><p>Draft artwork stays on your Mac. Images upload only when you click Upload image to WordPress in the Pin editor.</p><p>${state.wp_connected?.[site]?(state.wp_remembered?.[site]?'Connected · remembered securely in macOS Keychain.':'Connected for this session.'):'Connect this website once to upload designs when you choose.'}</p>${state.wp_connection_errors?.[site]?`<p class="error">${esc(state.wp_connection_errors[site])}</p>`:''}${state.wp_connected?.[site]?'<button type="button" id="wp-disconnect">Disconnect & forget connection</button>':'<button type="button" class="primary" data-wp-connect="true">Connect WordPress</button>'}</div><div class="panel"><h2>Add another website</h2><p>Keep Up Cooking and Mia Wanders are already included in the Website menu.</p><form id="site-form"><label>Website name<input id="site-name" required></label><label>Website URL<input id="site-url" type="url" required placeholder="https://your-blog.com"></label><button>Add website</button></form></div><details class="panel"><summary>Advanced: existing direct Pinterest API connection</summary><p>This is for the earlier API workflow, separate from CSV exports. A working publishing token and Pinterest app approval are required.</p><form id="connect-form"><label>Access token<input id="access-token" type="password" autocomplete="off" required></label><button>Connect & load boards</button></form></details><div class="panel"><h2>Back up your library</h2><p>This backup contains all local Pin records. To upload to Pinterest, use a prepared batch from Bulk upload instead.</p><a href="/api/export" download="pins-backup.csv">Download library backup</a></div>`;
 }
 function renderBulk(){
  if(bulkSite!==site){bulkSelected.clear();bulkSite=site;}
@@ -189,15 +263,15 @@ function renderBulk(){
  const eligible=new Set(pins.filter(p=>p.status==='ready'&&!p.csv_error&&!p.rule_error).map(p=>p.id));
  bulkSelected=new Set([...bulkSelected].filter(id=>eligible.has(id)));
  const batches=(state.batches||[]).filter(b=>b.site_id===site);
- $('#content').innerHTML=`<div class="workspace-banner"><div><strong>One CSV. Up to 200 Pins.</strong><p>Approve each Pin first. Dates are converted to UTC. The blacklist and exact season ranges are checked again when the batch is created.</p></div></div><div class="panel bulk-instructions"><h2>Upload in three steps</h2><ol><li>Select approved Pins and create a batch below.</li><li>Download its CSV and upload it before the first scheduled time in <strong>Pinterest → Settings → Import content → Upload .csv</strong>.</li><li>After Pinterest accepts it, mark that batch as uploaded here.</li></ol><p class="hint">Exporting does not send anything to Pinterest. Keep image URLs accessible through the last scheduled date. Uploaded schedules run on Pinterest even when this Mac is off.</p></div><div class="section-bar"><div><strong id="bulk-count">${bulkSelected.size} / 200 selected</strong><small class="hint">${eligible.size} approved and eligible</small></div><div class="calendar-controls"><button data-select-ready>Select ready (up to 200)</button><button data-clear-selection>Clear</button><button class="primary" id="make-batch" ${bulkSelected.size?'':'disabled'}>Create CSV batch</button></div></div>${pins.length?`<div class="bulk-table-wrap"><table class="bulk-table"><thead><tr><th scope="col">Select</th><th scope="col">Pin</th><th scope="col">Board</th><th scope="col">Publish time (New York)</th><th scope="col">Readiness</th></tr></thead><tbody>${pins.map(p=>{const error=p.rule_error||p.csv_error;return `<tr><td><input type="checkbox" data-pin-check="${p.id}" aria-label="Select ${esc(p.title)}" ${bulkSelected.has(p.id)?'checked':''} ${eligible.has(p.id)?'':'disabled'}></td><td><button class="text-button" data-edit="${p.id}">${esc(p.title)}</button></td><td>${esc(p.board_name||'Not set')}</td><td>${esc(date(p.scheduled_at))}</td><td>${error?`<span class="error">${esc(error)}</span>`:`<span class="status ${esc(p.status)}">${status(p.status)}</span>`}</td></tr>`;}).join('')}</tbody></table></div>`:empty('No Pins waiting for export','Create a Pin from an article, add its public image, choose a board and time, then approve it.')}<h2 class="batch-heading">Your CSV batches</h2><p class="hint">“Uploaded” is your own confirmation, not a status received from Pinterest. Don’t upload the same batch twice.</p>${batches.length?batches.map(b=>`<div class="batch-row"><div><strong>${b.count} Pins · ${esc(date(b.created_at))}</strong><p class="hint">${b.status==='uploaded'?'Marked uploaded by you':b.status==='void'?'Discarded — do not upload the old file':'Prepared — upload to Pinterest next'}</p><small class="hint">Batch ${esc(b.id.slice(0,12))}</small>${b.status!=='void'&&b.blocked_reason?`<p class="error">${esc(b.blocked_reason)}</p>`:''}</div><div class="batch-actions">${b.status!=='void'&&!b.blocked_reason?`<a class="button-link" href="/api/batch-csv?id=${b.id}" download>Download CSV</a>`:''}${b.status==='prepared'?`<button data-batch-uploaded="${b.id}">I uploaded this</button><button data-batch-void="${b.id}">Discard (not uploaded)</button>`:''}</div></div>`).join(''):''}`;
+ $('#content').innerHTML=`<div class="workspace-banner"><div><strong>One CSV. Up to 200 Pins.</strong><p>Approve each Pin first. CSV publish times stay in New York time, exactly as entered: 14:45 exports as 14:45. The blacklist and exact season ranges are checked again when the batch is created.</p></div></div><div class="panel bulk-instructions"><h2>Upload in three steps</h2><ol><li>Select approved Pins and create a batch below.</li><li>Download its CSV and upload it before the first scheduled time in <strong>Pinterest → Settings → Import content → Upload .csv</strong>.</li><li>After Pinterest accepts it, mark that batch as uploaded here.</li></ol><p class="hint">Exporting does not send anything to Pinterest. Keep image URLs accessible through the last scheduled date. Uploaded schedules run on Pinterest even when this Mac is off.</p></div><div class="section-bar"><div><strong id="bulk-count">${bulkSelected.size} / 200 selected</strong><small class="hint">${eligible.size} approved and eligible</small></div><div class="calendar-controls"><button data-select-ready>Select ready (up to 200)</button><button data-clear-selection>Clear</button><button class="primary" id="make-batch" ${bulkSelected.size?'':'disabled'}>Create CSV batch</button></div></div>${pins.length?`<div class="bulk-table-wrap"><table class="bulk-table"><thead><tr><th scope="col">Select</th><th scope="col">Pin</th><th scope="col">Board</th><th scope="col">Publish time (New York)</th><th scope="col">Readiness</th></tr></thead><tbody>${pins.map(p=>{const error=p.rule_error||p.csv_error;return `<tr><td><input type="checkbox" data-pin-check="${p.id}" aria-label="Select ${esc(p.title)}" ${bulkSelected.has(p.id)?'checked':''} ${eligible.has(p.id)?'':'disabled'}></td><td><button class="text-button" data-edit="${p.id}">${esc(p.title)}</button></td><td>${esc(p.board_name||'Not set')}</td><td>${esc(date(p.scheduled_at))}</td><td>${error?`<span class="error">${esc(error)}</span>`:`<span class="status ${esc(p.status)}">${status(p.status)}</span>`}</td></tr>`;}).join('')}</tbody></table></div>`:empty('No Pins waiting for export','Create a Pin from an article, add its public image, choose a board and time, then approve it.')}<h2 class="batch-heading">Your CSV batches</h2><p class="hint">“Uploaded” is your own confirmation, not a status received from Pinterest. Don’t upload the same batch twice.</p>${batches.length?batches.map(b=>`<div class="batch-row"><div><strong>${b.count} Pins · ${esc(date(b.created_at))}</strong><p class="hint">${b.status==='uploaded'?'Marked uploaded by you':b.status==='void'?'Discarded — do not upload the old file':'Prepared — upload to Pinterest next'}</p><small class="hint">Batch ${esc(b.id.slice(0,12))}</small>${b.status!=='void'&&b.blocked_reason?`<p class="error">${esc(b.blocked_reason)}</p>`:''}</div><div class="batch-actions">${b.status!=='void'&&!b.blocked_reason?`<a class="button-link" href="/api/batch-csv?id=${b.id}" download>Download CSV</a>`:''}${b.status==='prepared'?`<button data-batch-uploaded="${b.id}">I uploaded this</button><button data-batch-void="${b.id}">Discard (not uploaded)</button>`:''}</div></div>`).join(''):''}`;
 }
 function updateBulkCount(){
  $('#bulk-count').textContent=bulkSelected.size+' / 200 selected';$('#make-batch').disabled=!bulkSelected.size;
 }
 async function hostImage(path,payload){
  await save();editing=await api(path,{id:editing.id,...payload});
- $('#media_url').value=editing.media_url;preview();updateEditor();await refresh();
- toast('Image ready at a public URL. Review and approve the Pin.');
+ $('#media_url').value=editing.media_url;preview();await refresh();editing=state.pins.find(p=>p.id===editing.id);updateEditor();
+ toast(path==='wp-remove-image'?'Public upload removed. The design is still saved locally.':'Image ready at a public URL. Review and approve the Pin.');
 }
 $('#article-filter').onchange=render;
 $('#article-rules-form').onsubmit=e=>{e.preventDefault();action(async()=>{
@@ -205,7 +279,17 @@ $('#article-rules-form').onsubmit=e=>{e.preventDefault();action(async()=>{
  await api('article-policy',{id:$('#rules-article-id').value,blacklisted:$('#article-blacklisted').checked,season_ids:ids});
  $('#article-rules').close();await refresh();toast('Article rules saved. Existing uploaded Pins must be managed in Pinterest.');
 });};
-$('#wp-upload').onclick=()=>action(()=>hostImage('wp-upload',{}));
+$('#wp-upload').onclick=()=>action(async()=>{
+ if(editing.media_url)return toast('This image is already uploaded.');
+ if(!state.wp_connected?.[editing.site_id])return openWordpressConnect(editing.site_id);
+ try{await hostImage('wp-upload',{});}catch(error){await refresh();updateImageHosting();throw error;}
+});
+$('#wp-connect-editor').onclick=()=>openWordpressConnect(editing.site_id);
+$('#wp-remove-image').onclick=()=>action(async()=>{
+ if(!state.wp_connected?.[editing.site_id])return openWordpressConnect(editing.site_id);
+ if(confirm('Remove this public image from WordPress? The local design stays saved. Any drafts sharing this image will return to local only.'))await hostImage('wp-remove-image',{});
+});
+$('#wp-connect-dialog').addEventListener('close',()=>{$('#wp-password').value='';clearWordpressAuthorization(true);});
 $('#use-media').onclick=()=>action(()=>hostImage('use-media',{url:$('#media_url').value}));
 document.addEventListener('change',event=>{
  const input=event.target;if(!input.matches('[data-pin-check]'))return;
@@ -222,11 +306,20 @@ document.addEventListener('click',event=>{
  if(button.id==='make-batch')action(async()=>{const result=await api('batch',{site,ids:[...bulkSelected]});bulkSelected.clear();await refresh();toast(result.count+' Pins saved in a CSV batch. Download the file below.');});
  if(button.dataset.batchUploaded)action(async()=>{await api('batch-status',{id:button.dataset.batchUploaded,status:'uploaded'});await refresh();toast('Batch marked uploaded by you. Check Pinterest for actual scheduling status.');});
  if(button.dataset.batchVoid&&confirm('Only discard this batch if you have NOT uploaded it to Pinterest. Its Pins will return to draft. Delete or ignore any old CSV copies. Continue?'))action(async()=>{await api('batch-status',{id:button.dataset.batchVoid,status:'void',not_uploaded:true});await refresh();toast('Batch discarded. Its Pins are drafts again.');});
- if(button.id==='wp-disconnect')action(async()=>{await api('wp-disconnect',{site});await refresh();toast('WordPress disconnected');});
+ if(button.dataset.wpConnect)openWordpressConnect(site);
+ if(button.id==='wp-disconnect')action(async()=>{await api('wp-disconnect',{site});await refresh();toast('WordPress disconnected and saved connection forgotten');});
 });
 document.addEventListener('submit',event=>{
  if(event.target.id==='season-form'){event.preventDefault();action(async()=>{await api('season',{site,id:$('#season-id').value||undefined,name:$('#season-name').value,start_date:$('#season-start').value,end_date:$('#season-end').value,annual:$('#season-annual').checked});await refresh();toast('Season dates saved');});}
- if(event.target.id==='wp-connect-form'){event.preventDefault();action(async()=>{await api('wp-connect',{site,username:$('#wp-user').value,password:$('#wp-password').value});$('#wp-password').value='';await refresh();toast('WordPress connected for this session');});}
+ if(event.target.id==='wp-connect-form'){event.preventDefault();action(async()=>{
+  clearWordpressAuthorization(true);
+  $('#wp-connect-error').textContent='';
+  try{
+   const result=await api('wp-connect',{site:wordpressConnectionSite,username:$('#wp-user').value,password:$('#wp-password').value,remember:$('#wp-remember').checked});
+   $('#wp-password').value='';$('#wp-connect-dialog').close();await refresh();updateImageHosting();
+   toast(result.warning||'WordPress connected. No image uploaded. Click Upload image to WordPress when ready.');
+  }catch(error){$('#wp-connect-error').textContent=error.message;}
+ });}
 });
 
 $('#convert-csv').onclick=()=>action(async()=>{await save();const id=editing.id;await api('csv-mode',{id});$('#editor').close();await refresh();await edit(id);toast('Converted to CSV. Set a board name and public image before approving.');});
@@ -237,6 +330,7 @@ async function removeLibraryPin(id){
  let message=`Remove “${pin.title}” from the library? You can restore it from Removed.`;
  if(['exported','uploaded','published','uncertain'].includes(pin.status))message+=' This does not cancel or delete anything in an exported CSV or on Pinterest.';
  if(pin.status==='scheduled')message+=' Its local API schedule will be stopped. Restoring it will require approval again.';
+ if(pin.wp_upload_owned&&pin.media_url)message+=' Its WordPress image stays online. To remove that upload, cancel and use Remove public upload in the editor first.';
  if(!confirm(message))return;
  await api('remove',{id});bulkSelected.delete(id);await refresh();toast('Pin moved to Removed. Images and batch history were kept.');
 }

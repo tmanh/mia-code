@@ -53,15 +53,26 @@ class CsvPublishingTests(unittest.TestCase):
     def assign(self,tags=(),blacklisted=False):
         return s.save_article_policy({'id':self.article['id'],'blacklisted':blacklisted,'season_ids':[t['id'] for t in tags]})
 
-    def test_csv_quotes_unicode_and_utc(self):
+    def test_csv_quotes_unicode_and_new_york_time(self):
         pin=self.pin();pin.update(title='Phở, "family style"',description='Line one\nLine two');self.store(pin)
         result=s.create_csv_batch('KUC',[pin['id']]);batch,content=s.batch_csv(result['id'])
         parsed=list(csv.DictReader(io.StringIO(content.lstrip('\ufeff'))))
         self.assertEqual(list(parsed[0]),['Title','Media URL','Pinterest board','Thumbnail','Description','Link','Publish date','Keywords'])
         self.assertEqual(parsed[0]['Title'],pin['title']);self.assertEqual(parsed[0]['Description'],pin['description'])
-        self.assertEqual(parsed[0]['Publish date'],'2030-07-01T10:15:00')
+        self.assertEqual(parsed[0]['Publish date'],'2030-07-01T06:15:00')
         self.assertEqual(parsed[0]['Pinterest board'],'Vietnamese recipes/Dinners')
         self.assertEqual(s.one('SELECT status FROM pins')['status'],'exported')
+
+    def test_csv_keeps_new_york_wall_time_in_winter_summer_and_date_rollover(self):
+        pin=self.pin()
+        for stored,expected in [
+            ('2030-01-15T19:45:00Z','2030-01-15T14:45:00'),
+            ('2030-07-15T18:45:00Z','2030-07-15T14:45:00'),
+            ('2031-01-01T02:45:00Z','2030-12-31T21:45:00'),
+        ]:
+            pin['scheduled_at']=stored
+            row=next(csv.DictReader(io.StringIO(s.csv_text([pin]))))
+            self.assertEqual(row['Publish date'],expected)
 
     def test_blacklist_blocks_create_approve_and_export(self):
         pin=self.pin();self.assign(blacklisted=True)
@@ -141,7 +152,7 @@ class CsvPublishingTests(unittest.TestCase):
             with self.assertRaises(ValueError):s.public_media_url(url)
 
     def test_wordpress_upload_cache_and_no_secrets_in_state(self):
-        pin=self.pin(status='draft')
+        pin=self.pin(status='draft');pin['media_url']='';self.store(pin)
         with patch.object(s,'wp_request',return_value={'capabilities':{'upload_files':True},'name':'Owner'}):
             s.connect_wordpress({'site':'KUC','username':'owner','password':'secret-value'})
         self.assertEqual(s.WP_CREDS['KUC']['username'],'owner')
@@ -208,7 +219,7 @@ class CsvPublishingTests(unittest.TestCase):
             batch=post('batch',{'site':'KUC','ids':[created['id']]})
             with opener.open(base+batch['download_url']) as response:
                 self.assertIn('attachment',response.headers['Content-Disposition'])
-                self.assertIn('2030-07-01T10:00:00',response.read().decode())
+                self.assertIn('2030-07-01T06:00:00',response.read().decode())
             with self.assertRaises(HTTPError):post('save',{'id':created['id'],'title':'Locked'})
             with self.assertRaises(HTTPError):post('use-media',{'id':created['id'],'url':'https://keepupcooking.com/other.jpg'})
             draft=self.pin(5,status='draft')

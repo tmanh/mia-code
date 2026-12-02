@@ -37,7 +37,7 @@ No Pinterest developer app or Pinterest token is needed for this workflow. In Pi
 8. Download the batch CSV and upload it in Pinterest before its earliest scheduled time. Pinterest reads the public images and handles the schedule. Pin Studio does not submit the CSV itself or publish these Pins via its old API scheduler.
 9. After Pinterest accepts the file, click **I uploaded this**. This is your own confirmation, not a result read from Pinterest. Do not upload the same batch twice. Use **Discard (not uploaded)** only if the file was never uploaded; it returns its Pins to draft so you can edit them. A batch that has passed a scheduled time is blocked until discarded/rescheduled.
 
-CSV columns: `Title`, `Media URL`, `Pinterest board`, `Thumbnail` (blank for images), `Description`, `Link`, `Publish date` (UTC), `Keywords`. Alt text remains in the local library because Pinterest does not document an alt-text CSV field. The old **Back up library as CSV** export is a backup, not a Pinterest upload file.
+CSV columns: `Title`, `Media URL`, `Pinterest board`, `Thumbnail` (blank for images), `Description`, `Link`, `Publish date` (New York wall-clock time), `Keywords`. Alt text remains in the local library because Pinterest does not document an alt-text CSV field. The old **Back up library as CSV** export is a backup, not a Pinterest upload file.
 
 Changing a blacklist or season removes approval from affected ready/scheduled Pins and can block another download of an old batch. It cannot change a CSV already on your computer or a schedule already uploaded to Pinterest. Cancel or edit those Pins in Pinterest yourself.
 
@@ -53,9 +53,15 @@ You can ask the assistant in this Codex workspace to prepare batches directly in
 
 ## WordPress image hosting
 
-In **Connections**, enter the site's WordPress username and an **Application Password** created at **WordPress → Users → Profile → Application Passwords**. Use HTTPS and a WordPress user permitted to upload media. Do not use the normal account password.
+Draft artwork stays on your Mac. Saving, creating templates, connecting WordPress, and approving a Pin never upload images. The editor labels each design **Local only** or **Uploaded**, preserves the finished WebP, and offers **Download WebP**.
 
-Credentials are held in memory for the server session, never returned by `/api/state` and never written to SQLite. Reconnect after restarting the app. You can avoid this connection by hosting images yourself and using their public URLs. Each upload is an explicit action and makes the finished design public in the WordPress media library; it does not add the image to an article's content. Identical images uploaded from this app to the same site are reused locally to avoid extra uploads. Existing image availability can change outside the app; check your hosting if Pinterest rejects an import.
+1. Click **Connect WordPress** in the Pin editor or Connections.
+2. Click **Connect with WordPress**, sign in to your site if needed, and approve the application named Pin Studio. WordPress returns to a one-time loopback callback on this Mac; Pin Studio verifies the selected site and completes the connection automatically. You do not need to copy a password. If popups are blocked, click **Continue to WordPress**. Connection attempts expire after ten minutes and can be cancelled. The alternative **Connect manually with an application password** accepts a generated application password, not your usual WordPress login password.
+3. Leave **Remember securely in macOS Keychain** checked to reconnect across restarts. Without it, the connection lasts for this server session. Credentials are never stored in SQLite or returned by `/api/state`. **Disconnect & forget connection** removes the saved Keychain item. WordPress lets you revoke the application password from your profile.
+4. Review the design, then click **Upload image to WordPress**. Only this action sends its WebP to the public Media Library. The upload includes the Pin title and alt text. Repeat clicks reuse the existing upload.
+5. If you change your mind, **Remove public upload** deletes an image uploaded by Pin Studio and keeps the local artwork. Images referenced by exported, uploaded, scheduled or published Pins cannot be removed here. Removing a Pin from the library alone keeps its public media; manage that upload in the editor first.
+
+You can also use an existing public image URL and click **Use this URL**. Images hosted outside Pin Studio do not have a removal button. Remove an app-owned public upload before replacing its artwork; the app blocks replacement until that upload is removed. Replacing artwork linked to an externally hosted URL clears the URL without deleting the external file. Keep public image URLs available through publication.
 
 ## Existing direct-API Pins
 
@@ -121,6 +127,6 @@ Tests use isolated databases, including an older-schema migration fixture, and m
 
 ## New York scheduling timezone
 
-The editor, library, calendar and seasonal eligibility use **America/New_York** regardless of the Mac/browser timezone. Enter New York wall-clock time; the server converts it to UTC for storage and Pinterest CSV export. EST/EDT changes are automatic. A nonexistent spring-forward time is rejected. A newly entered time in the repeated fall-back hour uses its first occurrence; saving an unchanged existing time preserves its original exact instant.
+The editor, library, calendar and seasonal eligibility use **America/New_York** regardless of the Mac/browser timezone. Enter New York wall-clock time; the server converts it to UTC for internal storage. Pinterest CSV exports use the New York wall-clock time exactly as entered: 14:45 in the editor exports as `14:45:00`. EST/EDT changes are automatic. A nonexistent spring-forward time is rejected. A newly entered time in the repeated fall-back hour uses its first occurrence; saving an unchanged existing time preserves its original exact instant.
 
 The timezone migration updates existing Pin timezone metadata and rechecks seasonal approvals. It preserves all existing `scheduled_at` instants and exported CSV snapshots. Existing times display in New York time; edit a future Pin if you want to move its actual publication time.

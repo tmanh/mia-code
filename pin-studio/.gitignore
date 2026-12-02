@@ -9,3 +9,6 @@ Pin Studio.app/Contents/Resources/
 
 # Registration assets are intentional source files.
 !pinterest-setup/*.png
+
+output
+outputs

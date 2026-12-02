@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """Local Pin Studio. Python standard library + Pillow; listens on loopback only."""
-import base64,csv,hashlib,html,io,ipaddress,json,os,re,secrets,sqlite3,threading,time,uuid
+import base64,csv,hashlib,html,io,ipaddress,json,os,re,secrets,sqlite3,ssl,sys,threading,time,uuid
 from datetime import datetime,timezone
 from zoneinfo import ZoneInfo
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse,urlencode,parse_qs
+from urllib.parse import urlparse,urlencode,parse_qs,unquote
 from urllib.request import Request,urlopen,build_opener,HTTPRedirectHandler
-from urllib.error import HTTPError
+from urllib.error import HTTPError,URLError
 from PIL import Image,ImageOps,ImageDraw,ImageFont
 ROOT=Path(__file__).resolve().parent
 DATA=Path(os.environ.get('PIN_STUDIO_DATA',str(ROOT/'data')));DATA.mkdir(parents=True,exist_ok=True)
 ASSETS=DATA/'images';ASSETS.mkdir(exist_ok=True)
-DB=DATA/'studio.sqlite3';CSRF=secrets.token_urlsafe(32);TOKENS={};WP_CREDS={};LOCK=threading.Lock()
+DB=DATA/'studio.sqlite3';CSRF=secrets.token_urlsafe(32);TOKENS={};WP_CREDS={};WP_CONNECTION_ERRORS={};LOCK=threading.Lock()
+WP_AUTH_FLOWS={}
 PORT=int(os.environ.get('PORT','8765'));BASE=f'http://localhost:{PORT}'
 SCHEDULE_ZONE='America/New_York'
 def db():
@@ -134,6 +135,25 @@ def image_save(raw):
   im=ImageOps.exif_transpose(im).convert('RGB');im.thumbnail((2000,3000));b=io.BytesIO();im.save(b,'JPEG',quality=92)
  raw=b.getvalue();name=hashlib.sha256(raw).hexdigest()+'.jpg';(ASSETS/name).write_bytes(raw);return name
 
+def image_webp_save(raw):
+ if len(raw)>15_000_000:raise ValueError('Image must be under 15 MB')
+ with Image.open(io.BytesIO(raw)) as source:
+  if source.width*source.height>40_000_000:raise ValueError('Image is too large')
+  if (source.format=='WEBP' and not getattr(source,'is_animated',False) and len(raw)<=1_000_000
+      and source.width<=2000 and source.height<=3000 and not any(source.info.get(k) for k in ('exif','icc_profile','xmp'))):
+   source.load()
+  else:
+   image=ImageOps.exif_transpose(source).convert('RGB');image.thumbnail((2000,3000))
+   for quality in (90,85,80,75,65,55,45):
+    out=io.BytesIO();image.save(out,'WEBP',quality=quality,method=6);raw=out.getvalue()
+    if len(raw)<=1_000_000:break
+   if len(raw)>1_000_000:raise ValueError('Choose a smaller image to make a WebP under 1 MB')
+ name=hashlib.sha256(raw).hexdigest()+'.webp';(ASSETS/name).write_bytes(raw);return name
+
+def attach_local_image(pin,raw):
+ webp=image_webp_save(raw)
+ pin.update(image=image_save(raw),image_webp=webp,media_url='',status='draft')
+
 def make_template(a,text,style):
  if not a['image_url']:raise ValueError('Article has no featured image. Upload a photo first.')
  source=Image.open(io.BytesIO(http(public_url(a['image_url'])))).convert('RGB')
@@ -206,7 +226,7 @@ def validate_pin(p):
 def create_pin(a,workflow='api'):
  if article_rule_error(a['id']):raise ValueError(article_rule_error(a['id']))
  p={'id':uid(),'site_id':a['site_id'],'article_id':a['id'],'title':a['title'][:100],'description':a['description'][:500 if workflow=='csv' else 800],'alt_text':'','link':a['url'],'image':'','board_id':'','scheduled_at':'','status':'draft','error':'','pinterest_id':'','created_at':datetime.now(timezone.utc).isoformat()}
- p.update(workflow=workflow,board_name='',media_url='',keywords='',schedule_timezone='America/New_York',exported_batch='')
+ p.update(workflow=workflow,board_name='',media_url='',image_webp='',keywords='',schedule_timezone='America/New_York',exported_batch='')
  with db() as c:c.execute('INSERT INTO pins('+','.join(p)+') VALUES('+','.join('?'*len(p))+')',list(p.values()))
  return p
 
@@ -260,7 +280,7 @@ def init_bulk(c):
  ''')
  columns={r[1] for r in c.execute('PRAGMA table_info(pins)')}
  for name,default in [('workflow','api'),('board_name',''),('media_url',''),('keywords',''),
-                      ('schedule_timezone','America/New_York'),('exported_batch',''),('removed_at','')]:
+                      ('schedule_timezone','America/New_York'),('exported_batch',''),('removed_at',''),('image_webp','')]:
   if name not in columns:c.execute(f"ALTER TABLE pins ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
 
 def article_state():
@@ -370,7 +390,9 @@ def validate_csv_pin(pin):
 
 def pin_state():
  pins=rows("SELECT * FROM pins WHERE removed_at='' ORDER BY created_at DESC")
+ owned={(x['site_id'],x['media_url']) for x in rows("SELECT site_id,media_url FROM hosted_images WHERE wp_media_id!=''")}
  for pin in pins:
+  pin['wp_upload_owned']=bool(pin['media_url']) and (pin['site_id'],pin['media_url']) in owned
   pin['rule_error']=article_rule_error(pin['article_id'],pin['scheduled_at'],pin.get('schedule_timezone','America/New_York'))
   pin['csv_error']=''
   if pin.get('workflow')=='csv' and pin['status'] in ('draft','ready'):
@@ -390,8 +412,9 @@ def csv_text(pins):
  stream=io.StringIO();writer=csv.writer(stream)
  writer.writerow(['Title','Media URL','Pinterest board','Thumbnail','Description','Link','Publish date','Keywords'])
  for pin in pins:
+  # This workspace's Pinterest workflow uses the New York time shown in the editor.
   writer.writerow([pin['title'],pin['media_url'],pin['board_name'],'',pin['description'],pin['link'],
-                   parse_date(pin['scheduled_at']).strftime('%Y-%m-%dT%H:%M:%S'),pin.get('keywords','')])
+                   parse_date(pin['scheduled_at']).astimezone(ZoneInfo(SCHEDULE_ZONE)).strftime('%Y-%m-%dT%H:%M:%S'),pin.get('keywords','')])
  return stream.getvalue()
 
 def create_csv_batch(site_id,ids):
@@ -471,28 +494,154 @@ class NoCredentialRedirect(HTTPRedirectHandler):
  def redirect_request(self,req,fp,code,msg,headers,newurl):
   raise ValueError('WordPress redirected this request. Use the website’s final HTTPS address before connecting.')
 
-def wp_request(site_id,path,body=None,headers=None,credentials=None):
+def wp_request(site_id,path,body=None,headers=None,credentials=None,method=None):
  site=one('SELECT * FROM sites WHERE id=?',(site_id,))
  if urlparse(site['url']).scheme!='https':raise ValueError('WordPress image uploads require an HTTPS website')
  credentials=credentials or WP_CREDS.get(site_id)
  if not credentials:raise ValueError('Connect WordPress in Connections first, or use an existing public image URL')
  auth=base64.b64encode((credentials['username']+':'+credentials['password']).encode()).decode()
- req=Request(site['url'].rstrip('/')+'/wp-json/wp/v2/'+path,data=body,
+ req=Request(site['url'].rstrip('/')+'/wp-json/wp/v2/'+path,data=body,method=method,
              headers={'Authorization':'Basic '+auth,'User-Agent':'LocalPinStudio/1.0',**(headers or {})})
  with build_opener(NoCredentialRedirect()).open(req,timeout=40) as response:
   raw=response.read(2_000_001)
   if len(raw)>2_000_000:raise ValueError('WordPress response is too large')
  return json.loads(raw)
 
+def keychain_credentials(site_id,operation,credentials=None):
+ """Access only Pin Studio's own per-site item in the macOS login Keychain."""
+ if sys.platform!='darwin':
+  if operation=='save':raise ValueError('Remembering connections requires macOS Keychain')
+  return None
+ import ctypes as ct
+ security=ct.CDLL('/System/Library/Frameworks/Security.framework/Security')
+ cf=ct.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
+ find=security.SecKeychainFindGenericPassword
+ find.argtypes=[ct.c_void_p,ct.c_uint32,ct.c_char_p,ct.c_uint32,ct.c_char_p,ct.POINTER(ct.c_uint32),ct.POINTER(ct.c_void_p),ct.POINTER(ct.c_void_p)];find.restype=ct.c_int32
+ security.SecKeychainItemFreeContent.argtypes=[ct.c_void_p,ct.c_void_p]
+ security.SecKeychainItemModifyAttributesAndData.argtypes=[ct.c_void_p,ct.c_void_p,ct.c_uint32,ct.c_char_p]
+ security.SecKeychainAddGenericPassword.argtypes=[ct.c_void_p,ct.c_uint32,ct.c_char_p,ct.c_uint32,ct.c_char_p,ct.c_uint32,ct.c_char_p,ct.c_void_p]
+ security.SecKeychainItemDelete.argtypes=[ct.c_void_p]
+ cf.CFRelease.argtypes=[ct.c_void_p]
+ site=one('SELECT * FROM sites WHERE id=?',(site_id,))
+ service=b'Pin Studio WordPress';account=(site_id+'@'+site['url'].rstrip('/')).encode()
+ size=ct.c_uint32();secret=ct.c_void_p();item=ct.c_void_p()
+ result=find(None,len(service),service,len(account),account,ct.byref(size),ct.byref(secret),ct.byref(item))
+ try:
+  if result not in (0,-25300):raise ValueError('macOS Keychain could not open this connection. Allow Pin Studio access or connect for this session only.')
+  if operation=='read':
+   return json.loads(ct.string_at(secret,size.value).decode()) if result==0 else None
+  if operation=='delete':
+   if result==0 and security.SecKeychainItemDelete(item)!=0:raise ValueError('Could not remove the saved connection from macOS Keychain')
+   return
+  if operation!='save':raise ValueError('Unknown Keychain operation')
+  raw=json.dumps(credentials).encode()
+  code=(security.SecKeychainItemModifyAttributesAndData(item,None,len(raw),raw) if result==0 else
+        security.SecKeychainAddGenericPassword(None,len(service),service,len(account),account,len(raw),raw,None))
+  if code!=0:raise ValueError('Could not save this connection in macOS Keychain. It remains connected for this session.')
+ finally:
+  if secret.value:security.SecKeychainItemFreeContent(None,secret)
+  if item.value:cf.CFRelease(item)
+
+def remembered_wordpress():
+ return {s['id']:bool(rows("SELECT key FROM settings WHERE key=? AND value='true'",('wp-remember:'+s['id'],))) for s in rows('SELECT id FROM sites')}
+
+def restore_wordpress_connections():
+ for site,remembered in remembered_wordpress().items():
+  if not remembered:continue
+  try:
+   credentials=keychain_credentials(site,'read')
+   if not credentials or not credentials.get('username') or not credentials.get('password'):raise ValueError('The saved WordPress connection was not found. Connect WordPress again.')
+   WP_CREDS[site]=credentials
+  except Exception as error:WP_CONNECTION_ERRORS[site]=str(error)
+
 def connect_wordpress(data):
- username=str(data.get('username','')).strip();password=str(data.get('password','')).replace(' ','').strip()
+ username=str(data.get('username','')).strip();password=re.sub(r'\s+','',str(data.get('password','')))
  if not username or ':' in username or not password:raise ValueError('Enter your WordPress username and an application password')
  credentials={'username':username,'password':password}
  try:user=wp_request(data['site'],'users/me?context=edit',credentials=credentials)
- except Exception:raise ValueError('Could not connect to WordPress. Check the username, application password and HTTPS website address.')
+ except HTTPError as error:
+  code=''
+  try:code=json.loads(error.read(4000)).get('code','')
+  except Exception:pass
+  if not isinstance(code,str) or not re.fullmatch(r'[a-zA-Z0-9_:-]{1,80}',code):code=''
+  detail='HTTP '+str(error.code)+(' · '+code if code else '')
+  if error.code==401:
+   raise ValueError('WordPress did not accept the application password ('+detail+'). Use Connect with WordPress to authorize a new connection, or paste its generated application password, not your usual login password. If this continues, the host may be blocking the Authorization header.') from None
+  if error.code==403:raise ValueError('WordPress blocked this connection ('+detail+'). Check that the user can upload media and that the site’s security rules allow REST API authentication.') from None
+  raise ValueError('WordPress could not complete the connection ('+detail+'). Please try again.') from None
+ except URLError as error:
+  if isinstance(error.reason,ssl.SSLError):raise ValueError('Pin Studio could not verify the website’s HTTPS certificate. This is a certificate connection problem, not an incorrect password.') from None
+  raise ValueError('Pin Studio could not reach WordPress. Check the website address and internet connection, then try again.') from None
+ except (TimeoutError,ConnectionError):raise ValueError('The WordPress connection timed out. Please try again.') from None
+ except json.JSONDecodeError:raise ValueError('WordPress returned a page instead of an API response. A login redirect or security rule may be blocking the connection.') from None
  if not user.get('capabilities',{}).get('upload_files'):raise ValueError('This WordPress user does not have permission to upload images')
  WP_CREDS[data['site']]=credentials
- return {'ok':True,'name':user.get('name','')}
+ WP_CONNECTION_ERRORS.pop(data['site'],None)
+ warning=''
+ if data.get('remember'):
+  try:
+   keychain_credentials(data['site'],'save',credentials)
+   with db() as c:c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('wp-remember:'+data['site'],'true'))
+  except ValueError as error:warning=str(error)
+ elif remembered_wordpress().get(data['site']):
+  keychain_credentials(data['site'],'delete')
+  with db() as c:c.execute('DELETE FROM settings WHERE key=?',('wp-remember:'+data['site'],))
+ return {'ok':True,'name':user.get('name',''),'remembered':remembered_wordpress().get(data['site'],False),'warning':warning}
+
+def start_wordpress_authorization(data):
+ site=one('SELECT * FROM sites WHERE id=?',(data['site'],))
+ if urlparse(site['url']).scheme!='https':raise ValueError('WordPress connections require an HTTPS website')
+ now=time.monotonic();state=secrets.token_urlsafe(32)
+ with LOCK:
+  for key in list(WP_AUTH_FLOWS):
+   if WP_AUTH_FLOWS[key]['expires']<=now:WP_AUTH_FLOWS.pop(key)
+  if len(WP_AUTH_FLOWS)>=32:raise ValueError('Too many connection attempts. Wait a few minutes before trying again.')
+  for flow in WP_AUTH_FLOWS.values():
+   if flow['site']==site['id'] and flow['status']=='pending':flow['status']='cancelled'
+  WP_AUTH_FLOWS[state]={'site':site['id'],'remember':bool(data.get('remember')),'expires':now+600,'status':'pending','error':'','warning':''}
+ callback=f'http://127.0.0.1:{PORT}/api/wp-auth-callback?'+urlencode({'state':state})
+ authorization=site['url'].rstrip('/')+'/wp-admin/authorize-application.php?'+urlencode({
+  'app_name':'Pin Studio','app_id':'1a8bc92c-824c-4c3a-baa4-090eea77eb61',
+  'success_url':callback,'reject_url':callback+'&success=false'})
+ return {'state':state,'authorization_url':authorization}
+
+def wordpress_authorization_status(state):
+ with LOCK:
+  flow=WP_AUTH_FLOWS.get(state)
+  if not flow or flow['expires']<=time.monotonic():return {'status':'expired','error':'Connection setup expired. Click Connect with WordPress to try again.'}
+  return {key:flow[key] for key in ('status','error','warning')}
+
+def cancel_wordpress_authorization(state):
+ with LOCK:
+  flow=WP_AUTH_FLOWS.get(state)
+  if flow and flow['status']=='pending':flow['status']='cancelled'
+ return {'ok':True}
+
+def finish_wordpress_authorization(query):
+ state=query.get('state',[''])[0]
+ with LOCK:
+  flow=WP_AUTH_FLOWS.get(state)
+  if not flow or flow['expires']<=time.monotonic() or flow['status']!='pending':return
+  if query.get('success',[''])[0]=='false':flow['status']='cancelled';return
+  flow['status']='connecting'
+ try:
+  site=one('SELECT * FROM sites WHERE id=?',(flow['site'],))
+  returned_site=unquote(query.get('site_url',[''])[0])
+  if urlparse(returned_site).scheme!='https' or website_key(returned_site)!=website_key(site['url']):raise ValueError('WordPress returned a different website. Start the connection again for the selected site.')
+  username=unquote(query.get('user_login',[''])[0]);password=unquote(query.get('password',[''])[0])
+  if not username or not password or len(username)>300 or len(password)>300:raise ValueError('WordPress did not return valid connection details. Please try again.')
+  result=connect_wordpress({'site':flow['site'],'username':username,'password':password,'remember':flow['remember']})
+  with LOCK:flow.update(status='connected',warning=result['warning'])
+ except (ValueError,TypeError) as error:
+  with LOCK:flow.update(status='failed',error=str(error))
+ except Exception:
+  with LOCK:flow.update(status='failed',error='Pin Studio could not finish this WordPress connection. Please try again.')
+
+def disconnect_wordpress(site_id):
+ if remembered_wordpress().get(site_id):keychain_credentials(site_id,'delete')
+ with db() as c:c.execute('DELETE FROM settings WHERE key=?',('wp-remember:'+site_id,))
+ WP_CREDS.pop(site_id,None);WP_CONNECTION_ERRORS.pop(site_id,None)
+ return {'ok':True}
 
 def editable_pin(pin):
  if pin.get('removed_at'):raise ValueError('Restore this Pin from Removed before editing it')
@@ -503,23 +652,55 @@ def store_hosted_image(pin_id,image,url):
  with db() as c:c.execute("UPDATE pins SET image=?,media_url=?,status='draft',error='' WHERE id=?",(image,url,pin_id))
  return one('SELECT * FROM pins WHERE id=?',(pin_id,))
 
+def protect_hosted_image_change(pin):
+ if pin.get('media_url') and rows('SELECT image FROM hosted_images WHERE site_id=? AND media_url=?',(pin['site_id'],pin['media_url'])):
+  raise ValueError('Remove this Pin’s public upload before replacing its design. The local artwork will stay saved.')
+
 def use_public_image(pin_id,url):
  url=public_media_url(url)
  pin=one('SELECT * FROM pins WHERE id=?',(pin_id,));editable_pin(pin)
- name=image_save(http(url))
- with LOCK:return store_hosted_image(pin_id,name,url)
+ if pin['media_url']!=url:protect_hosted_image_change(pin)
+ raw=http(url);name=image_save(raw);webp=image_webp_save(raw)
+ with LOCK:
+  result=store_hosted_image(pin_id,name,url)
+  with db() as c:c.execute('UPDATE pins SET image_webp=? WHERE id=?',(webp,pin_id))
+  return one('SELECT * FROM pins WHERE id=?',(pin_id,))
 
 def upload_wordpress_image(pin_id):
  with LOCK:
   pin=one('SELECT * FROM pins WHERE id=?',(pin_id,));editable_pin(pin)
+  if pin['media_url']:return pin
   if not pin['image'] or not (ASSETS/pin['image']).is_file():raise ValueError('Upload or generate a finished image first')
-  cached=rows('SELECT * FROM hosted_images WHERE site_id=? AND image=?',(pin['site_id'],pin['image']))
+  webp=pin.get('image_webp') or image_webp_save((ASSETS/pin['image']).read_bytes())
+  cached=rows('SELECT * FROM hosted_images WHERE site_id=? AND image=?',(pin['site_id'],webp))
   if cached:return store_hosted_image(pin_id,pin['image'],cached[0]['media_url'])
-  result=wp_request(pin['site_id'],'media',(ASSETS/pin['image']).read_bytes(),
-                    {'Content-Type':'image/jpeg','Content-Disposition':'attachment; filename="pin-studio-'+pin['image'][:16]+'.jpg"'})
+  try:
+   result=wp_request(pin['site_id'],'media?'+urlencode({'title':pin['title'],'alt_text':pin['alt_text']}),(ASSETS/webp).read_bytes(),
+                     {'Content-Type':'image/webp','Content-Disposition':'attachment; filename="pin-studio-'+webp[:16]+'.webp"'})
+  except HTTPError as error:
+   if error.code in (401,403):
+    WP_CREDS.pop(pin['site_id'],None)
+    raise ValueError('WordPress could not authorize this upload. Reconnect WordPress and check that this user can upload images.') from None
+   raise
   url=public_media_url(result.get('source_url',''))
-  with db() as c:c.execute('INSERT OR REPLACE INTO hosted_images VALUES(?,?,?,?)',(pin['site_id'],pin['image'],url,str(result.get('id',''))))
+  with db() as c:
+   c.execute('INSERT OR REPLACE INTO hosted_images VALUES(?,?,?,?)',(pin['site_id'],webp,url,str(result.get('id',''))))
+   c.execute('UPDATE pins SET image_webp=? WHERE id=?',(webp,pin_id))
   return store_hosted_image(pin_id,pin['image'],url)
+
+def remove_wordpress_image(pin_id):
+ with LOCK:
+  pin=one('SELECT * FROM pins WHERE id=?',(pin_id,));editable_pin(pin)
+  cached=rows('SELECT * FROM hosted_images WHERE site_id=? AND media_url=?',(pin['site_id'],pin['media_url']))
+  if not pin['media_url'] or not cached or not str(cached[0]['wp_media_id']).isdigit():raise ValueError('Only images uploaded by Pin Studio can be removed here')
+  if rows("SELECT id FROM pins WHERE site_id=? AND media_url=? AND status IN ('published','publishing','exported','uploaded','scheduled','uncertain')",(pin['site_id'],pin['media_url'])):
+   raise ValueError('This image is used by an exported or published Pin. Keep it online for Pinterest.')
+  result=wp_request(pin['site_id'],'media/'+cached[0]['wp_media_id']+'?force=true',method='DELETE')
+  if not result.get('deleted'):raise ValueError('WordPress did not confirm removal. The public image URL has been kept.')
+  with db() as c:
+   c.execute("UPDATE pins SET media_url='',status='draft',error='' WHERE site_id=? AND media_url=?",(pin['site_id'],pin['media_url']))
+   c.execute('DELETE FROM hosted_images WHERE site_id=? AND media_url=?',(pin['site_id'],pin['media_url']))
+  return one('SELECT * FROM pins WHERE id=?',(pin_id,))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -529,14 +710,21 @@ class Handler(BaseHTTPRequestHandler):
   elif isinstance(data,str):data=data.encode()
   self.send_response(code)
   if filename:self.send_header('Content-Disposition','attachment; filename="'+filename+'"')
-  self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(data)));self.send_header('X-Content-Type-Options','nosniff');self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(data)
+  self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(data)));self.send_header('X-Content-Type-Options','nosniff');self.send_header('Cache-Control','no-store');self.send_header('Referrer-Policy','no-referrer');self.end_headers();self.wfile.write(data)
  def guard(self):
   if self.headers.get('Host') not in (f'localhost:{PORT}',f'127.0.0.1:{PORT}'):raise ValueError('Invalid host')
  def do_GET(self):
   try:
    self.guard();p=urlparse(self.path);query=parse_qs(p.query)
+   if p.path=='/api/wp-auth-callback':
+    finish_wordpress_authorization(query)
+    # Strip credentials from the browser address before displaying any result.
+    self.send_response(303);self.send_header('Location','/wordpress-connected');self.send_header('Cache-Control','no-store');self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Length','0');self.end_headers();return
+   if p.path=='/api/wp-auth-status':self.send(wordpress_authorization_status(query.get('state',[''])[0]));return
+   if p.path=='/wordpress-connected':
+    self.send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Return to Pin Studio</title><body style="font:18px system-ui;max-width:560px;margin:12vh auto;padding:24px;color:#23483c"><h1>Return to Pin Studio</h1><p>Your connection result is ready in the Pin Studio tab. You can close this window.</p><p><a href="'+BASE+'">Open Pin Studio</a></p><p>Connecting does not upload any images.</p></body></html>','text/html; charset=utf-8');return
    if p.path=='/api/state':
-    self.send({'csrf':CSRF,'schedule_timezone':SCHEDULE_ZONE,'sites':rows('SELECT * FROM sites'),'articles':article_state(),'pins':pin_state(),'removed_pins':rows("SELECT * FROM pins WHERE removed_at!='' ORDER BY removed_at DESC"),'seasons':rows('SELECT * FROM seasons ORDER BY name'),'batches':batch_state(),'wp_connected':{x['id']:bool(WP_CREDS.get(x['id'])) for x in rows('SELECT id FROM sites')},'connected':{s['id']:bool(token(s['id'])) for s in rows('SELECT id FROM sites')},'publishing':bool(rows("SELECT * FROM settings WHERE key='publishing' AND value='true'"))});return
+    self.send({'csrf':CSRF,'app_version':'new-york-csv-4','schedule_timezone':SCHEDULE_ZONE,'sites':rows('SELECT * FROM sites'),'articles':article_state(),'pins':pin_state(),'removed_pins':rows("SELECT * FROM pins WHERE removed_at!='' ORDER BY removed_at DESC"),'seasons':rows('SELECT * FROM seasons ORDER BY name'),'batches':batch_state(),'wp_connected':{x['id']:bool(WP_CREDS.get(x['id'])) for x in rows('SELECT id FROM sites')},'wp_remembered':remembered_wordpress(),'wp_keychain_available':sys.platform=='darwin','wp_connection_errors':WP_CONNECTION_ERRORS,'connected':{s['id']:bool(token(s['id'])) for s in rows('SELECT id FROM sites')},'publishing':bool(rows("SELECT * FROM settings WHERE key='publishing' AND value='true'"))});return
    if p.path=='/api/batch-csv':
     batch,content=batch_csv(query.get('id',[''])[0]);self.send(content,'text/csv; charset=utf-8',filename='pinterest-'+batch['id'][:12]+'.csv');return
    if p.path=='/api/boards':self.send(boards(query['site'][0]));return
@@ -546,7 +734,7 @@ class Handler(BaseHTTPRequestHandler):
     self.send(b.getvalue(),'text/csv');return
    if p.path.startswith('/images/'):
     f=ASSETS/Path(p.path).name
-    if f.is_file():self.send(f.read_bytes(),'image/jpeg');return
+    if f.is_file():self.send(f.read_bytes(),'image/webp' if f.suffix=='.webp' else 'image/jpeg');return
    assets={'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/style.css':('style.css','text/css')}
    if p.path in assets:
     f,kind=assets[p.path];self.send((ROOT/'static'/f).read_bytes(),kind);return
@@ -572,8 +760,11 @@ class Handler(BaseHTTPRequestHandler):
    elif path=='/api/batch':result=create_csv_batch(a['site'],a.get('ids',[]))
    elif path=='/api/batch-status':result=change_batch_status(a)
    elif path=='/api/wp-connect':result=connect_wordpress(a)
-   elif path=='/api/wp-disconnect':WP_CREDS.pop(a['site'],None);result={'ok':True}
+   elif path=='/api/wp-auth-start':result=start_wordpress_authorization(a)
+   elif path=='/api/wp-auth-cancel':result=cancel_wordpress_authorization(a.get('state',''))
+   elif path=='/api/wp-disconnect':result=disconnect_wordpress(a['site'])
    elif path=='/api/wp-upload':result=upload_wordpress_image(a['id'])
+   elif path=='/api/wp-remove-image':result=remove_wordpress_image(a['id'])
    elif path=='/api/use-media':result=use_public_image(a['id'],a['url'])
    elif path=='/api/connect':
     one('SELECT * FROM sites WHERE id=?',(a['site'],));TOKENS[a['site']]=a['token'].strip()
@@ -596,11 +787,14 @@ class Handler(BaseHTTPRequestHandler):
      for k,lim in [('title',100),('description',500 if p.get('workflow')=='csv' else 800),('alt_text',500),('board_name',300),('keywords',2000)]:
       if len(p[k])>lim:raise ValueError(k+' is too long')
      public_url(p['link']);p['status']='draft'
-    elif path=='/api/image':p['image']=image_save(base64.b64decode(a['data'],validate=True));p['media_url']='';p['status']='draft'
+    elif path=='/api/image':
+     protect_hosted_image_change(p)
+     attach_local_image(p,base64.b64decode(a['data'],validate=True))
     elif path=='/api/template':
+     protect_hosted_image_change(p)
      if p['image']:p['image']=draw_template(Image.open(ASSETS/p['image']),p['title'],p['link'],a.get('style','forest'))
      else:p['image']=make_template(one('SELECT * FROM articles WHERE id=?',(p['article_id'],)),p['title'],a.get('style','forest'))
-     p['media_url']='';p['status']='draft'
+     attach_local_image(p,(ASSETS/p['image']).read_bytes())
     elif path=='/api/approve':
      if p.get('workflow')=='csv':validate_csv_pin(p)
      else:validate_pin(p)
@@ -627,6 +821,6 @@ class Handler(BaseHTTPRequestHandler):
   except Exception as e:self.send({'error':str(e) if not isinstance(e,HTTPError) else 'The remote service rejected the request (HTTP '+str(e.code)+').'},code=400)
 
 if __name__=='__main__':
- init();threading.Thread(target=worker,daemon=True).start()
+ init();restore_wordpress_connections();threading.Thread(target=worker,daemon=True).start()
  print(f'Pin Studio is running at {BASE}',flush=True)
  ThreadingHTTPServer(('127.0.0.1',PORT),Handler).serve_forever()
