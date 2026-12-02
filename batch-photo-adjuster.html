@@ -505,6 +505,12 @@
       box-shadow: 0 2px 8px rgba(20, 25, 35, 0.07);
     }
 
+    .tool-button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+
     .preview-wrap {
       display: grid;
       align-items: start;
@@ -540,6 +546,11 @@
       overflow: hidden;
       border-radius: 8px;
       box-shadow: var(--shadow);
+    }
+
+    .image-frame.trademark-target {
+      cursor: crosshair;
+      touch-action: none;
     }
 
     canvas {
@@ -683,9 +694,15 @@
       background: #fff;
     }
 
-    .thumb {
+    .thumb-item {
       position: relative;
       flex: 0 0 62px;
+      width: 62px;
+      height: 62px;
+    }
+
+    .thumb {
+      position: relative;
       width: 62px;
       height: 62px;
       padding: 0;
@@ -733,6 +750,77 @@
       background: rgba(255, 255, 255, 0.88);
       color: #252932;
       font-size: 11px;
+    }
+
+    .thumb-select {
+      position: absolute;
+      z-index: 2;
+      top: 4px;
+      left: 4px;
+      width: 16px;
+      height: 16px;
+      margin: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .thumb-item.selected .thumb {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(139, 61, 255, 0.18);
+    }
+
+    .trademark-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 88px;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .trademark-grid .field:first-child,
+    .trademark-grid .field:last-child {
+      grid-column: 1 / -1;
+    }
+
+    .color-input {
+      width: 100%;
+      height: var(--control-height);
+      padding: 3px;
+      border: 1px solid #cfd5df;
+      border-radius: var(--control-radius);
+      background: #fff;
+      cursor: pointer;
+    }
+
+    .style-toggles {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .mark-style {
+      position: relative;
+      display: grid;
+      place-items: center;
+      height: 38px;
+      border: 1px solid #cfd5df;
+      border-radius: var(--control-radius);
+      background: #fff;
+      color: var(--ink);
+      font-size: 15px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .mark-style input {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .mark-style:has(input:checked) {
+      border-color: var(--accent);
+      background: rgba(139, 61, 255, 0.1);
+      color: var(--accent);
     }
 
     @media (max-width: 1200px) {
@@ -929,16 +1017,67 @@
           </label>
           <label class="check-row">
             <input id="capWebpSize" type="checkbox" checked>
-            <span>Keep WebP exports under 1 MB</span>
+            <span>Keep WebP exports under 800 KB</span>
           </label>
           <div data-control="resizePercent"></div>
           <div data-control="quality"></div>
+          <h2 class="section-title" style="margin-top: 10px;">Text mark</h2>
+          <div class="trademark-grid">
+            <div class="field">
+              <label for="markText">Text</label>
+              <input class="text-input" id="markText" type="text" placeholder="Trademark text">
+            </div>
+            <div class="field">
+              <label for="markFont">Font</label>
+              <select class="text-input" id="markFont">
+                <option value="Inter, Arial, sans-serif">Inter</option>
+                <option value="sans-serif">Sans Serif</option>
+                <option value="Arial, sans-serif">Arial</option>
+                <option value="Georgia, serif">Georgia</option>
+                <option value="'Times New Roman', serif">Times</option>
+                <option value="'Courier New', monospace">Courier</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="markSize">Size</label>
+              <input class="text-input" id="markSize" type="number" min="8" max="240" value="42">
+            </div>
+            <div class="field">
+              <label for="markColor">Color</label>
+              <input class="color-input" id="markColor" type="color" value="#ffffff">
+            </div>
+            <div class="field">
+              <label for="markX">X %</label>
+              <input class="text-input" id="markX" type="number" min="0" max="100" value="95">
+            </div>
+            <div class="field">
+              <label for="markY">Y %</label>
+              <input class="text-input" id="markY" type="number" min="0" max="100" value="95">
+            </div>
+            <div class="field">
+              <label>Style</label>
+              <div class="style-toggles">
+                <label class="mark-style" title="Bold">
+                  <input id="markBold" type="checkbox">
+                  B
+                </label>
+                <label class="mark-style" title="Italic">
+                  <input id="markItalic" type="checkbox">
+                  <em>I</em>
+                </label>
+                <label class="mark-style" title="Underline">
+                  <input id="markUnderline" type="checkbox">
+                  <span style="text-decoration: underline;">U</span>
+                </label>
+              </div>
+            </div>
+          </div>
           <div class="export-preview" id="exportPreview">Output: photo-1.webp, photo-2.webp</div>
         </section>
 
         <div class="batch-actions">
           <button class="action secondary" type="button" id="downloadCurrent">Download current photo</button>
-          <button class="action" type="button" id="saveAll">Save adjusted batch</button>
+          <button class="action" type="button" id="saveAll">Download batch ZIP</button>
         </div>
       </div>
     </aside>
@@ -964,6 +1103,7 @@
           </select>
           <button class="tool-button" type="button" id="prevPhoto">Previous</button>
           <button class="tool-button" type="button" id="nextPhoto">Next</button>
+          <button class="tool-button" type="button" id="removeSelected">Remove selected</button>
         </div>
       </header>
 
@@ -1004,6 +1144,7 @@
       skippedFiles: [],
       adjustments: [],
       transforms: [],
+      selectedFiles: new Set(),
       current: 0,
       originalImage: null,
       values: Object.fromEntries(controls.map(([key]) => [key, 0])),
@@ -1017,6 +1158,17 @@
       invert: false,
       showRuler: false,
       gridDensity: "off",
+      trademark: {
+        text: "",
+        font: "Inter, Arial, sans-serif",
+        size: 42,
+        color: "#ffffff",
+        x: 95,
+        y: 95,
+        bold: false,
+        italic: false,
+        underline: false
+      },
       export: {
         renameBase: "photo",
         startIndex: 1,
@@ -1029,6 +1181,7 @@
     const imageExtensions = /\.(avif|bmp|gif|heic|heif|jpe?g|png|tiff?|webp)$/i;
     const heicExtensions = /\.(heic|heif)$/i;
     const heicToScriptUrl = "https://cdn.jsdelivr.net/npm/heic-to@1.5.2/dist/iife/heic-to.js";
+    const previewMaxEdge = 700;
 
     const els = {
       fileInput: document.getElementById("fileInput"),
@@ -1039,10 +1192,20 @@
       invert: document.getElementById("invert"),
       rulerToggle: document.getElementById("rulerToggle"),
       gridDensity: document.getElementById("gridDensity"),
+      removeSelected: document.getElementById("removeSelected"),
       format: document.getElementById("format"),
       statusText: document.getElementById("statusText"),
       renameBase: document.getElementById("renameBase"),
       startIndex: document.getElementById("startIndex"),
+      markText: document.getElementById("markText"),
+      markFont: document.getElementById("markFont"),
+      markSize: document.getElementById("markSize"),
+      markColor: document.getElementById("markColor"),
+      markX: document.getElementById("markX"),
+      markY: document.getElementById("markY"),
+      markBold: document.getElementById("markBold"),
+      markItalic: document.getElementById("markItalic"),
+      markUnderline: document.getElementById("markUnderline"),
       keepOriginalName: document.getElementById("keepOriginalName"),
       capWebpSize: document.getElementById("capWebpSize"),
       exportPreview: document.getElementById("exportPreview")
@@ -1055,6 +1218,7 @@
     const thumbnailCache = new Map();
     let heicToLoader = null;
     let renderTimer = 0;
+    let pendingBatchDownload = null;
 
     function clamp(value) {
       return Math.max(0, Math.min(255, value));
@@ -1191,7 +1355,7 @@
       state.export.capWebpSize = els.capWebpSize.checked;
       const first = outputName(0, state.files[0]?.name || "photo.jpg");
       const second = outputName(1, state.files[1]?.name || "photo-2.jpg");
-      const sizeRule = state.export.capWebpSize && els.format.value === "image/webp" ? " | max 1 MB" : "";
+      const sizeRule = state.export.capWebpSize && els.format.value === "image/webp" ? " | max 800 KB" : "";
       els.exportPreview.textContent = `Output: ${first}${state.files.length > 1 ? `, ${second}` : ""} | ${state.export.resizePercent}% | quality ${state.export.quality}${sizeRule}`;
     }
 
@@ -1489,10 +1653,12 @@
       return dataUrl;
     }
 
-    async function selectPhoto(index) {
+    async function selectPhoto(index, saveCurrent = true) {
       if (!state.files.length) return;
-      saveCurrentAdjustments();
-      saveCurrentTransform();
+      if (saveCurrent) {
+        saveCurrentAdjustments();
+        saveCurrentTransform();
+      }
       state.current = Math.max(0, Math.min(state.files.length - 1, index));
       try {
         state.originalImage = await loadImage(state.files[state.current]);
@@ -1513,6 +1679,24 @@
     function renderFilmstrip() {
       els.filmstrip.innerHTML = "";
       state.files.forEach((file, index) => {
+        const item = document.createElement("div");
+        item.className = `thumb-item${state.selectedFiles.has(file) ? " selected" : ""}`;
+
+        const checkbox = document.createElement("input");
+        checkbox.className = "thumb-select";
+        checkbox.type = "checkbox";
+        checkbox.checked = state.selectedFiles.has(file);
+        checkbox.title = `Select ${file.name} for removal`;
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked) {
+            state.selectedFiles.add(file);
+          } else {
+            state.selectedFiles.delete(file);
+          }
+          item.classList.toggle("selected", checkbox.checked);
+          updateRemoveButton();
+        });
+
         const button = document.createElement("button");
         button.className = `thumb auto${index === state.current ? " active" : ""}`;
         button.type = "button";
@@ -1532,8 +1716,74 @@
         label.textContent = String(index + 1);
         button.append(img, label);
         button.addEventListener("click", () => selectPhoto(index));
-        els.filmstrip.append(button);
+        item.append(checkbox, button);
+        els.filmstrip.append(item);
       });
+      updateRemoveButton();
+    }
+
+    function updateRemoveButton() {
+      if (!els.removeSelected) return;
+      const count = state.selectedFiles.size;
+      els.removeSelected.textContent = count ? `Remove selected (${count})` : "Remove selected";
+      els.removeSelected.disabled = count === 0;
+      els.removeSelected.classList.toggle("active", count > 0);
+    }
+
+    function clearPreviewState() {
+      state.current = 0;
+      state.originalImage = null;
+      els.currentName.textContent = "No photo selected";
+      els.batchMeta.textContent = "Choose multiple images to start";
+      els.previewWrap.innerHTML = `
+        <div class="empty">
+          <strong>Batch color adjustment</strong>
+          Upload photos to auto-adjust each image, fine-tune any photo, then export renamed WebP files in one batch.
+        </div>
+      `;
+      els.filmstrip.innerHTML = "";
+      updateRemoveButton();
+      updateExportPreview();
+    }
+
+    async function removeSelectedPhotos() {
+      if (!state.selectedFiles.size) return;
+      saveCurrentAdjustments();
+      saveCurrentTransform();
+
+      const selected = state.selectedFiles;
+      const currentFile = state.files[state.current];
+      const removedCount = selected.size;
+      const nextFiles = [];
+      const nextAdjustments = [];
+      const nextTransforms = [];
+
+      state.files.forEach((file, index) => {
+        if (selected.has(file)) {
+          imageCache.delete(file);
+          thumbnailCache.delete(file);
+          return;
+        }
+        nextFiles.push(file);
+        nextAdjustments.push(state.adjustments[index]);
+        nextTransforms.push(state.transforms[index]);
+      });
+
+      state.files = nextFiles;
+      state.adjustments = nextAdjustments;
+      state.transforms = nextTransforms;
+      state.selectedFiles.clear();
+
+      if (!state.files.length) {
+        clearPreviewState();
+        setStatus(`Removed ${removedCount} photo(s). Batch is empty.`);
+        return;
+      }
+
+      const nextIndex = Math.max(0, state.files.indexOf(currentFile));
+      await selectPhoto(nextIndex);
+      setStatus(`Removed ${removedCount} photo(s). Batch now has ${state.files.length}.`);
+      updateExportPreview();
     }
 
     function getRatioValue(transform, sourceWidth, sourceHeight) {
@@ -1578,7 +1828,7 @@
     function drawTransformedBase(canvas, img, transform = state.transform, exportMode = false) {
       const resize = exportMode
         ? Math.max(10, Math.min(100, Number(state.export.resizePercent) || 100)) / 100
-        : Math.min(1, 2200 / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
+        : Math.min(1, previewMaxEdge / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
       const sourceWidth = img.naturalWidth || img.width;
       const sourceHeight = img.naturalHeight || img.height;
       const drawWidth = Math.max(1, Math.round(sourceWidth * resize));
@@ -1741,6 +1991,23 @@
       setStatus(`Auto-adjusted ${state.files.length} photo(s).`);
     }
 
+    async function autoAdjustRange(startIndex, count) {
+      if (!count) return;
+      const endIndex = startIndex + count;
+
+      for (let index = startIndex; index < endIndex; index += 1) {
+        setStatus(`Auto-adjusting new photo ${index - startIndex + 1} of ${count}: ${state.files[index].name}`);
+        try {
+          const img = await loadImage(state.files[index]);
+          state.adjustments[index] = analyzeImage(img);
+        } catch (error) {
+          state.adjustments[index] = cloneAdjustments(state.values);
+          setStatus(`${state.files[index].name}: ${error.message}`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+
     function applyAdjustments(sourceCanvas, targetCanvas, values = state.values) {
       targetCanvas.width = sourceCanvas.width;
       targetCanvas.height = sourceCanvas.height;
@@ -1808,6 +2075,54 @@
       targetCtx.putImageData(imageData, 0, 0);
     }
 
+    function updateTrademarkState() {
+      state.trademark.text = els.markText.value.trim();
+      state.trademark.font = els.markFont.value;
+      state.trademark.size = Math.max(8, Math.min(240, Number(els.markSize.value) || 42));
+      state.trademark.color = els.markColor.value || "#ffffff";
+      state.trademark.x = Math.max(0, Math.min(100, Number(els.markX.value) || 0));
+      state.trademark.y = Math.max(0, Math.min(100, Number(els.markY.value) || 0));
+      state.trademark.bold = els.markBold.checked;
+      state.trademark.italic = els.markItalic.checked;
+      state.trademark.underline = els.markUnderline.checked;
+    }
+
+    function drawTrademark(canvas) {
+      const text = state.trademark.text;
+      if (!text) return;
+
+      const ctx = canvas.getContext("2d");
+      const edge = Math.max(canvas.width, canvas.height);
+      const fontSize = Math.max(8, Math.round((Number(state.trademark.size) || 42) * edge / 1000));
+      const fontStyle = state.trademark.italic ? "italic" : "normal";
+      const fontWeight = state.trademark.bold ? "700" : "400";
+      const x = canvas.width * state.trademark.x / 100;
+      const y = canvas.height * state.trademark.y / 100;
+
+      ctx.save();
+      ctx.font = `${fontStyle} ${fontWeight} ${fontSize}px ${state.trademark.font}`;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "bottom";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.58)";
+      ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.12));
+      ctx.fillStyle = state.trademark.color;
+      ctx.strokeText(text, x, y);
+      ctx.fillText(text, x, y);
+
+      if (state.trademark.underline) {
+        const metrics = ctx.measureText(text);
+        const underlineY = y + Math.max(2, Math.round(fontSize * 0.08));
+        ctx.beginPath();
+        ctx.moveTo(x - metrics.width, underlineY);
+        ctx.lineTo(x, underlineY);
+        ctx.strokeStyle = state.trademark.color;
+        ctx.lineWidth = Math.max(1, Math.round(fontSize * 0.08));
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     function createRulerOverlay() {
       const ruler = document.createElement("div");
       ruler.className = "ruler-overlay";
@@ -1830,10 +2145,46 @@
       return grid;
     }
 
-    function createImageFrame(canvas) {
+    function setTrademarkPositionFromEvent(event, frame, redraw = true) {
+      const rect = frame.getBoundingClientRect();
+      const x = Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100));
+      const y = Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height) * 100));
+
+      els.markX.value = x.toFixed(1);
+      els.markY.value = y.toFixed(1);
+      updateTrademarkState();
+      if (redraw && state.originalImage) {
+        drawTransformedBase(originalCanvas, state.originalImage);
+        applyAdjustments(originalCanvas, adjustedCanvas);
+        drawTrademark(adjustedCanvas);
+      }
+    }
+
+    function enableTrademarkDrag(frame) {
+      frame.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        setTrademarkPositionFromEvent(event, frame);
+
+        const move = (moveEvent) => {
+          setTrademarkPositionFromEvent(moveEvent, frame);
+        };
+        const stop = () => {
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", stop);
+          window.removeEventListener("pointercancel", stop);
+        };
+
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", stop);
+        window.addEventListener("pointercancel", stop);
+      });
+    }
+
+    function createImageFrame(canvas, options = {}) {
       const frame = document.createElement("div");
-      frame.className = "image-frame";
+      frame.className = `image-frame${options.trademarkTarget ? " trademark-target" : ""}`;
       frame.append(canvas, createGridOverlay(), createRulerOverlay());
+      if (options.trademarkTarget) enableTrademarkDrag(frame);
       return frame;
     }
 
@@ -1855,6 +2206,13 @@
 
       drawTransformedBase(originalCanvas, state.originalImage);
       applyAdjustments(originalCanvas, adjustedCanvas);
+      updateTrademarkState();
+      drawTrademark(adjustedCanvas);
+      const sourceEdge = Math.max(
+        state.originalImage.naturalWidth || state.originalImage.width,
+        state.originalImage.naturalHeight || state.originalImage.height
+      );
+      const previewScale = Math.min(1, previewMaxEdge / sourceEdge);
 
       els.previewWrap.innerHTML = "";
       const preview = document.createElement("div");
@@ -1862,12 +2220,12 @@
       preview.className = `preview${state.showRuler ? " show-ruler" : ""}${gridClass}`;
       const before = document.createElement("div");
       before.className = "canvas-box";
-      before.innerHTML = "<span>Original</span>";
+      before.innerHTML = `<span>Original${previewScale < 1 ? " preview" : ""}</span>`;
       const after = document.createElement("div");
       after.className = "canvas-box";
-      after.innerHTML = "<span>Adjusted</span>";
+      after.innerHTML = `<span>Adjusted${previewScale < 1 ? " preview" : ""}</span>`;
       before.append(createImageFrame(originalCanvas));
-      after.append(createImageFrame(adjustedCanvas));
+      after.append(createImageFrame(adjustedCanvas, { trademarkTarget: true }));
       preview.append(before, after);
       els.previewWrap.append(preview);
       updateRulerButton();
@@ -1945,8 +2303,11 @@
     }
 
     function canvasToBlob(canvas, type, quality) {
-      return new Promise((resolve) => {
-        canvas.toBlob(resolve, type, quality);
+      return new Promise((resolve, reject) => {
+        canvas.toBlob((blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error("The browser could not create the exported photo."));
+        }, type, quality);
       });
     }
 
@@ -1970,59 +2331,186 @@
         };
       }
 
-      const maxBytes = 1024 * 1024;
-      let workingCanvas = canvas;
-      let scale = 1;
+      const maxBytes = 800 * 1024;
+      const firstBlob = await canvasToBlob(canvas, type, startQuality / 100);
+      if (firstBlob.size <= maxBytes) return { blob: firstBlob, quality: startQuality, scale: 1 };
 
-      for (let resizeTry = 0; resizeTry < 14; resizeTry += 1) {
-        const qualitySteps = [startQuality, 76, 68, 60, 52, 44, 36, 30].filter((quality, index, list) => (
-          quality > 0 && list.indexOf(quality) === index
-        ));
+      const minQuality = Math.min(startQuality, 30);
+      let smallestBlob = firstBlob;
+      if (minQuality < startQuality) {
+        smallestBlob = await canvasToBlob(canvas, type, minQuality / 100);
+      }
 
-        for (const quality of qualitySteps) {
-          const blob = await canvasToBlob(workingCanvas, type, quality / 100);
+      if (smallestBlob.size <= maxBytes) {
+        let best = { blob: smallestBlob, quality: minQuality, scale: 1 };
+        let low = minQuality;
+        let high = startQuality;
+        // A few probes find a useful quality without trying every preset.
+        for (let attempt = 0; attempt < 3 && high - low > 1; attempt += 1) {
+          const quality = Math.floor((low + high) / 2);
+          const blob = await canvasToBlob(canvas, type, quality / 100);
           if (blob.size <= maxBytes) {
-            if (scale < 1 || quality < startQuality) {
-              setStatus(`${filename || "Photo"} compressed to ${(blob.size / 1024).toFixed(0)} KB: quality ${quality}, size ${Math.round(scale * 100)}%.`);
-            }
-            return { blob, quality, scale };
+            best = { blob, quality, scale: 1 };
+            low = quality;
+          } else {
+            high = quality;
           }
         }
+        setStatus(`${filename || "Photo"} compressed to ${(best.blob.size / 1024).toFixed(0)} KB: quality ${best.quality}, size 100%.`);
+        return best;
+      }
 
-        scale *= 0.86;
+      // Encoded size roughly follows pixel count. Jump close to the required
+      // dimensions instead of shrinking by 14% and re-encoding eight times.
+      let scale = Math.min(0.9, Math.sqrt(maxBytes / smallestBlob.size) * 0.85);
+      let quality = Math.min(startQuality, 68);
+      let workingCanvas = scaledCanvas(canvas, scale);
+      let blob = await canvasToBlob(workingCanvas, type, quality / 100);
+      while (blob.size > maxBytes && (workingCanvas.width > 1 || workingCanvas.height > 1)) {
+        scale *= Math.min(0.85, Math.sqrt(maxBytes / blob.size) * 0.9);
         workingCanvas = scaledCanvas(canvas, scale);
+        blob = await canvasToBlob(workingCanvas, type, quality / 100);
       }
 
-      let blob = await canvasToBlob(workingCanvas, type, 0.24);
-      let emergencyScale = scale;
-
-      while (blob.size > maxBytes && Math.max(workingCanvas.width, workingCanvas.height) > 360) {
-        emergencyScale *= 0.76;
-        workingCanvas = scaledCanvas(canvas, emergencyScale);
-        blob = await canvasToBlob(workingCanvas, type, 0.18);
+      if (blob.size > maxBytes) {
+        quality = Math.min(quality, 18);
+        blob = await canvasToBlob(workingCanvas, type, quality / 100);
       }
-
       if (blob.size <= maxBytes) {
-        setStatus(`${filename || "Photo"} compressed to ${(blob.size / 1024).toFixed(0)} KB: quality 18, size ${Math.round(emergencyScale * 100)}%.`);
+        setStatus(`${filename || "Photo"} compressed to ${(blob.size / 1024).toFixed(0)} KB: quality ${quality}, size ${Math.round(scale * 100)}%.`);
       } else {
-        setStatus(`${filename || "Photo"} is still ${(blob.size / 1024 / 1024).toFixed(2)} MB because the image is already at minimum practical size.`);
+        setStatus(`${filename || "Photo"} is still ${(blob.size / 1024 / 1024).toFixed(2)} MB at minimum size.`);
       }
-      return { blob, quality: 18, scale: emergencyScale };
+      return { blob, quality, scale };
     }
 
     function downloadBlob(blob, outputFilename) {
       return new Promise((resolve) => {
-          const link = document.createElement("a");
-          link.href = URL.createObjectURL(blob);
-          link.download = outputFilename;
-          document.body.append(link);
-          link.click();
-          link.remove();
-          setTimeout(() => {
-            URL.revokeObjectURL(link.href);
-            resolve();
-          }, 150);
+        const link = document.createElement("a");
+        const url = URL.createObjectURL(blob);
+        link.href = url;
+        link.download = outputFilename;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => {
+          URL.revokeObjectURL(url);
+          resolve();
+        }, 1000);
       });
+    }
+
+    function clearPendingBatchDownload() {
+      if (pendingBatchDownload) URL.revokeObjectURL(pendingBatchDownload.url);
+      pendingBatchDownload = null;
+      document.getElementById("saveAll").textContent = "Download batch ZIP";
+    }
+
+    function setPendingBatchDownload(blob, name) {
+      clearPendingBatchDownload();
+      pendingBatchDownload = { url: URL.createObjectURL(blob), name };
+      document.getElementById("saveAll").textContent = "Download ZIP now";
+    }
+
+    function triggerPendingBatchDownload() {
+      if (!pendingBatchDownload) return false;
+      const link = document.createElement("a");
+      link.href = pendingBatchDownload.url;
+      link.download = pendingBatchDownload.name;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      return true;
+    }
+
+    function yieldToBrowser() {
+      return new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    const crcTable = (() => {
+      const table = new Uint32Array(256);
+      for (let n = 0; n < 256; n += 1) {
+        let value = n;
+        for (let bit = 0; bit < 8; bit += 1) {
+          value = (value & 1) ? (0xedb88320 ^ (value >>> 1)) : (value >>> 1);
+        }
+        table[n] = value >>> 0;
+      }
+      return table;
+    })();
+
+    function crc32(bytes) {
+      let crc = 0xffffffff;
+      for (let index = 0; index < bytes.length; index += 1) {
+        crc = crcTable[(crc ^ bytes[index]) & 0xff] ^ (crc >>> 8);
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    }
+
+    function zipHeader(size) {
+      return new DataView(new ArrayBuffer(size));
+    }
+
+    function zipDateTime(date = new Date()) {
+      const year = Math.max(1980, date.getFullYear());
+      return {
+        time: (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2),
+        date: ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate()
+      };
+    }
+
+    async function createZip(entries) {
+      const encoder = new TextEncoder();
+      const localParts = [];
+      const centralParts = [];
+      const timestamp = zipDateTime();
+      let offset = 0;
+
+      for (const entry of entries) {
+        const name = encoder.encode(entry.name);
+        const bytes = new Uint8Array(await entry.blob.arrayBuffer());
+        const checksum = crc32(bytes);
+        const size = bytes.byteLength;
+        const local = zipHeader(30);
+        local.setUint32(0, 0x04034b50, true);
+        local.setUint16(4, 20, true);
+        local.setUint16(6, 0x0800, true);
+        local.setUint16(8, 0, true);
+        local.setUint16(10, timestamp.time, true);
+        local.setUint16(12, timestamp.date, true);
+        local.setUint32(14, checksum, true);
+        local.setUint32(18, size, true);
+        local.setUint32(22, size, true);
+        local.setUint16(26, name.byteLength, true);
+        local.setUint16(28, 0, true);
+        localParts.push(local.buffer, name, bytes);
+
+        const central = zipHeader(46);
+        central.setUint32(0, 0x02014b50, true);
+        central.setUint16(4, 20, true);
+        central.setUint16(6, 20, true);
+        central.setUint16(8, 0x0800, true);
+        central.setUint16(10, 0, true);
+        central.setUint16(12, timestamp.time, true);
+        central.setUint16(14, timestamp.date, true);
+        central.setUint32(16, checksum, true);
+        central.setUint32(20, size, true);
+        central.setUint32(24, size, true);
+        central.setUint16(28, name.byteLength, true);
+        central.setUint32(42, offset, true);
+        centralParts.push(central.buffer, name);
+        offset += 30 + name.byteLength + size;
+      }
+
+      const centralOffset = offset;
+      const centralSize = centralParts.reduce((sum, part) => sum + part.byteLength, 0);
+      const end = zipHeader(22);
+      end.setUint32(0, 0x06054b50, true);
+      end.setUint16(8, entries.length, true);
+      end.setUint16(10, entries.length, true);
+      end.setUint32(12, centralSize, true);
+      end.setUint32(16, centralOffset, true);
+      return new Blob([...localParts, ...centralParts, end.buffer], { type: "application/zip" });
     }
 
     async function downloadCanvas(canvas, outputFilename) {
@@ -2042,6 +2530,8 @@
       const target = document.createElement("canvas");
       drawTransformedBase(source, img, state.transforms[index] || state.transform, true);
       applyAdjustments(source, target, state.adjustments[index] || state.values);
+      updateTrademarkState();
+      drawTrademark(target);
       return target;
     }
 
@@ -2049,43 +2539,54 @@
       if (!state.files.length) return;
       saveCurrentAdjustments();
       updateExportPreview();
-      const supportsDirectory = "showDirectoryPicker" in window;
+      const button = document.getElementById("saveAll");
+      const entries = [];
+      const zipName = `${cleanBaseName(state.export.renameBase)}-adjusted.zip`;
+      let saveHandle = null;
 
-      if (supportsDirectory) {
-        const directory = await window.showDirectoryPicker();
-        for (let index = 0; index < state.files.length; index += 1) {
-          const file = state.files[index];
-          setStatus(`Saving ${index + 1} of ${state.files.length}: ${outputName(index, file.name)}`);
-          let canvas;
-          try {
-            canvas = await renderAdjustedForFile(file, index);
-          } catch (error) {
-            setStatus(error.message);
-            continue;
+      clearPendingBatchDownload();
+      if (typeof window.showSaveFilePicker === "function") {
+        setStatus("Choose where to save the ZIP file...");
+        try {
+          saveHandle = await window.showSaveFilePicker({
+            suggestedName: zipName,
+            types: [{ description: "ZIP archive", accept: { "application/zip": [".zip"] } }]
+          });
+        } catch (error) {
+          if (error.name === "AbortError") {
+            setStatus("Batch download cancelled.");
+            return;
           }
-          const { blob } = await exportBlobFromCanvas(canvas, outputName(index, file.name));
-          const handle = await directory.getFileHandle(outputName(index, file.name), { create: true });
-          const writable = await handle.createWritable();
-          await writable.write(blob);
-          await writable.close();
+          // Continue with a regular browser download if the save picker is unavailable.
+          saveHandle = null;
         }
-        setStatus(`Saved ${state.files.length} adjusted photo(s).`);
-        return;
       }
 
+      button.disabled = true;
       for (let index = 0; index < state.files.length; index += 1) {
         const file = state.files[index];
-        setStatus(`Downloading ${index + 1} of ${state.files.length}: ${outputName(index, file.name)}`);
-        let canvas;
-        try {
-          canvas = await renderAdjustedForFile(file, index);
-        } catch (error) {
-          setStatus(error.message);
-          continue;
-        }
-        await downloadCanvas(canvas, outputName(index, file.name));
+        const name = outputName(index, file.name);
+        setStatus(`Preparing ${index + 1} of ${state.files.length}: ${name}`);
+        await yieldToBrowser();
+        const canvas = await renderAdjustedForFile(file, index);
+        const { blob } = await exportBlobFromCanvas(canvas, name);
+        entries.push({ name, blob });
       }
-      setStatus(`Downloaded ${state.files.length} adjusted photo(s).`);
+      setStatus(`Creating ZIP with ${entries.length} photo(s)...`);
+      await yieldToBrowser();
+      const zip = await createZip(entries);
+
+      if (saveHandle) {
+        const writable = await saveHandle.createWritable();
+        await writable.write(zip);
+        await writable.close();
+        setStatus(`Saved ${zipName} with ${entries.length} photo(s).`);
+      } else {
+        setPendingBatchDownload(zip, zipName);
+        triggerPendingBatchDownload();
+        setStatus(`ZIP ready with ${entries.length} photo(s). If it did not download, click “Download ZIP now”.`);
+      }
+      button.disabled = false;
     }
 
     function averageSwatches() {
@@ -2126,9 +2627,6 @@
     }
 
     els.fileInput.addEventListener("change", async () => {
-      imageCache.clear();
-      thumbnailCache.clear();
-      state.skippedFiles = [];
       const inputFiles = [...els.fileInput.files];
       const selectedFiles = inputFiles.filter((file) => (
         file.type.startsWith("image/") || imageExtensions.test(file.name)
@@ -2140,26 +2638,42 @@
         reason: "Not a supported image file."
       })));
 
-      if (!selectedFiles.length) return;
-
-      setStatus(`Preparing ${selectedFiles.length} photo(s)...`);
-      state.files = await prepareFiles(selectedFiles);
-      if (!state.files.length) {
-        setStatus(`No editable photos loaded. ${skippedSummary()}`);
+      if (!selectedFiles.length) {
+        els.fileInput.value = "";
         return;
       }
 
-      state.adjustments = state.files.map(() => cloneAdjustments(state.values));
-      state.transform = cloneTransform(defaultTransform());
-      state.transforms = state.files.map(() => cloneTransform(defaultTransform()));
-      setStatus(`Loaded ${state.files.length} editable photo(s).${state.skippedFiles.length ? ` ${skippedSummary()}` : ""}`);
-      await selectPhoto(0);
-      await autoAdjustBatch();
-      await selectPhoto(0);
+      setStatus(`Preparing ${selectedFiles.length} photo(s)...`);
+      const previousCount = state.files.length;
+      const newFiles = await prepareFiles(selectedFiles);
+      if (!newFiles.length) {
+        setStatus(`No editable photos loaded. ${skippedSummary()}`);
+        els.fileInput.value = "";
+        return;
+      }
+
+      saveCurrentAdjustments();
+      saveCurrentTransform();
+      state.files.push(...newFiles);
+      state.adjustments.push(...newFiles.map(() => cloneAdjustments(state.values)));
+      state.transforms.push(...newFiles.map(() => cloneTransform(defaultTransform())));
+
+      if (!previousCount) {
+        state.transform = cloneTransform(defaultTransform());
+      } else {
+        renderFilmstrip();
+      }
+
+      await autoAdjustRange(previousCount, newFiles.length);
+      await selectPhoto(previousCount ? state.current : 0, Boolean(previousCount));
+
       if (state.skippedFiles.length) {
-        setStatus(`Loaded ${state.files.length} editable photo(s) from ${inputFiles.length} selected. ${skippedSummary()}`);
+        setStatus(`Added ${newFiles.length} photo(s). Batch now has ${state.files.length}. ${skippedSummary()}`);
+      } else {
+        setStatus(`Added ${newFiles.length} photo(s). Batch now has ${state.files.length}.`);
       }
       updateExportPreview();
+      els.fileInput.value = "";
     });
 
     els.invert.addEventListener("change", () => {
@@ -2180,6 +2694,7 @@
     });
     document.getElementById("prevPhoto").addEventListener("click", () => selectPhoto(state.current - 1));
     document.getElementById("nextPhoto").addEventListener("click", () => selectPhoto(state.current + 1));
+    els.removeSelected.addEventListener("click", removeSelectedPhotos);
     els.rulerToggle.addEventListener("click", () => {
       state.showRuler = !state.showRuler;
       updateRulerButton();
@@ -2194,16 +2709,48 @@
       if (!state.files.length) return;
       saveCurrentAdjustments();
       renderAdjustedForFile(state.files[state.current], state.current)
-        .then((canvas) => downloadCanvas(canvas, outputName(state.current, state.files[state.current].name)));
+        .then((canvas) => downloadCanvas(canvas, outputName(state.current, state.files[state.current].name)))
+        .catch((error) => setStatus(`Download failed: ${error.message}`));
     });
-    document.getElementById("saveAll").addEventListener("click", saveAll);
+    document.getElementById("saveAll").addEventListener("click", () => {
+      if (triggerPendingBatchDownload()) {
+        setStatus(`Downloading ${pendingBatchDownload.name}...`);
+        return;
+      }
+      saveAll().catch((error) => {
+        document.getElementById("saveAll").disabled = false;
+        setStatus(`Batch download failed: ${error.message}`);
+      });
+    });
     els.renameBase.addEventListener("input", updateExportPreview);
     els.startIndex.addEventListener("input", updateExportPreview);
     els.keepOriginalName.addEventListener("change", updateExportPreview);
     els.capWebpSize.addEventListener("change", updateExportPreview);
     els.format.addEventListener("change", updateExportPreview);
+    [
+      els.markText,
+      els.markFont,
+      els.markSize,
+      els.markColor,
+      els.markX,
+      els.markY,
+      els.markBold,
+      els.markItalic,
+      els.markUnderline
+    ].forEach((element) => {
+      element.addEventListener("input", () => {
+        updateTrademarkState();
+        scheduleRender();
+      });
+      element.addEventListener("change", () => {
+        updateTrademarkState();
+        scheduleRender();
+      });
+    });
     updateRulerButton();
     updateGridControl();
+    updateRemoveButton();
+    updateTrademarkState();
     updateExportPreview();
   </script>
 </body>

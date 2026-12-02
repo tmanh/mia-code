@@ -1,16 +1,19 @@
 import argparse
+from io import BytesIO
 import math
 import os
 from pathlib import Path
 
 
 # Edit these defaults when you want to run the script without command-line args.
-DEFAULT_FOLDER_PATH = '/Volumes/ME/MEO/Blogging/miawanders/articles_miawanders/00-top things to do in Gent, Belgium'
-DEFAULT_GENERAL_NAME = "top-things-to-do-in-gent-belgium"
+DEFAULT_FOLDER_PATH = '/Users/thupham/Documents/261028-AI'
+DEFAULT_GENERAL_NAME = "20-things-to-do-in-prague"
+DEFAULT_KEEP_ORIGINAL_NAME = False
+DEFAULT_OPTIMIZE_UNDER_800KB = False
 DEFAULT_START_INDEX = 1
 DEFAULT_QUALITY = 100
 DEFAULT_RESIZE_PERCENTAGE = 100
-
+MAX_OUTPUT_SIZE_BYTES = 800 * 1024
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".heic", ".heif", ".webp"}
 COMPRESS_FOLDER_NAME = "compress"
 IMAGE_TOOLS = None
@@ -86,6 +89,17 @@ def build_rename_plan(image_files, general_name, start_index):
 
     for index, source_path in enumerate(image_files, start=start_index):
         target_name = f"{general_name}-{index}{source_path.suffix.lower()}"
+        target_path = source_path.with_name(target_name)
+        plan.append((source_path, target_path))
+
+    return plan
+
+
+def build_keep_original_rename_plan(image_files, general_name):
+    plan = []
+
+    for source_path in image_files:
+        target_name = f"{source_path.stem}-{general_name}{source_path.suffix.lower()}"
         target_path = source_path.with_name(target_name)
         plan.append((source_path, target_path))
 
@@ -286,11 +300,85 @@ def enhance_image(img):
     return enhanced
 
 
+def encode_webp(img, quality, icc_profile=None):
+    output = BytesIO()
+    save_options = {"quality": quality, "method": 6}
+    if icc_profile:
+        save_options["icc_profile"] = icc_profile
+
+    try:
+        img.save(output, "WEBP", **save_options)
+    except OSError:
+        output = BytesIO()
+        save_options.pop("icc_profile", None)
+        img.save(output, "WEBP", **save_options)
+
+    return output.getvalue()
+
+
+def highest_quality_webp_under_size(img, max_bytes, icc_profile=None):
+    """Return WebP bytes, quality, and resize percentage below max_bytes.
+
+    Full image dimensions are preserved whenever any WebP quality fits. The
+    dimensions are reduced only when quality 1 is still too large.
+    """
+    Image, _, _, _ = load_image_tools()
+    original_width, original_height = img.size
+    scale = 1.0
+
+    while True:
+        if scale == 1.0:
+            working_img = img
+        else:
+            resized_size = (
+                max(1, int(original_width * scale)),
+                max(1, int(original_height * scale)),
+            )
+            working_img = img.resize(resized_size, resample=Image.Resampling.LANCZOS)
+
+        quality_100 = encode_webp(working_img, 100, icc_profile)
+        if len(quality_100) < max_bytes:
+            return quality_100, 100, scale * 100.0
+
+        quality_1 = encode_webp(working_img, 1, icc_profile)
+        if len(quality_1) < max_bytes:
+            best_data = quality_1
+            best_quality = 1
+            low = 2
+            high = 99
+
+            while low <= high:
+                candidate_quality = (low + high) // 2
+                candidate_data = encode_webp(working_img, candidate_quality, icc_profile)
+                if len(candidate_data) < max_bytes:
+                    best_data = candidate_data
+                    best_quality = candidate_quality
+                    low = candidate_quality + 1
+                else:
+                    high = candidate_quality - 1
+
+            return best_data, best_quality, scale * 100.0
+
+        if working_img.size == (1, 1):
+            raise ValueError("Could not create a WebP below 800 KB.")
+
+        # Encoded size broadly follows pixel count. Estimate the next scale,
+        # with a margin to avoid many resize attempts on very large photos.
+        estimated_scale = math.sqrt((max_bytes - 1) / len(quality_1)) * 0.9
+        next_scale = scale * min(0.9, estimated_scale)
+        next_width = max(1, int(original_width * next_scale))
+        next_height = max(1, int(original_height * next_scale))
+        if (next_width, next_height) == working_img.size:
+            next_scale = scale * 0.9
+        scale = max(next_scale, min(1 / original_width, 1 / original_height))
+
+
 def convert_to_webp(
     image_path,
     out_path,
     quality,
     resize_percentage,
+    optimize_under_800kb,
 ):
     Image, _, ImageOps, UnidentifiedImageError = load_image_tools()
 
@@ -302,19 +390,27 @@ def convert_to_webp(
             # TODO: to improve later
             # img = enhance_image(img)
 
-            width, height = img.size
-            resized_size = (
-                max(1, int(width * resize_percentage / 100.0)),
-                max(1, int(height * resize_percentage / 100.0)),
-            )
-            img = img.resize(resized_size, resample=Image.Resampling.LANCZOS)
-
-            try:
-                img.save(out_path, "WEBP", quality=quality, method=6, icc_profile=icc_profile)
-            except OSError:
-                img.save(out_path, "WEBP", quality=quality, method=6)
+            if optimize_under_800kb:
+                webp_data, used_quality, used_resize = highest_quality_webp_under_size(
+                    img,
+                    MAX_OUTPUT_SIZE_BYTES,
+                    icc_profile,
+                )
+                out_path.write_bytes(webp_data)
+                print(
+                    f"  Result: {len(webp_data) / 1024:.0f} KB, "
+                    f"quality {used_quality}, resize {used_resize:.1f}%"
+                )
+            else:
+                width, height = img.size
+                resized_size = (
+                    max(1, int(width * resize_percentage / 100.0)),
+                    max(1, int(height * resize_percentage / 100.0)),
+                )
+                img = img.resize(resized_size, resample=Image.Resampling.LANCZOS)
+                out_path.write_bytes(encode_webp(img, quality, icc_profile))
             return True
-    except (Image.DecompressionBombError, UnidentifiedImageError, OSError) as error:
+    except (Image.DecompressionBombError, UnidentifiedImageError, OSError, ValueError) as error:
         print(f"Skipping {image_path.name}: {error}")
         return False
 
@@ -323,6 +419,7 @@ def convert_all_images(
     image_files,
     quality,
     resize_percentage,
+    optimize_under_800kb,
     dry_run=False,
 ):
     if not image_files:
@@ -353,6 +450,7 @@ def convert_all_images(
             out_path,
             quality,
             resize_percentage,
+            optimize_under_800kb,
         ):
             converted += 1
         else:
@@ -366,9 +464,11 @@ def convert_all_images(
 def run_pipeline(
     folder_path,
     general_name,
+    keep_original_name,
     start_index,
     quality,
     resize_percentage,
+    optimize_under_800kb,
     dry_run=False,
 ):
     folder = Path(folder_path).expanduser()
@@ -386,7 +486,11 @@ def run_pipeline(
         load_image_tools()
 
     if should_rename(general_name):
-        plan = build_rename_plan(image_files, str(general_name).strip(), start_index)
+        clean_general_name = str(general_name).strip()
+        if keep_original_name:
+            plan = build_keep_original_rename_plan(image_files, clean_general_name)
+        else:
+            plan = build_rename_plan(image_files, clean_general_name, start_index)
         convert_files = rename_files_safely(plan, dry_run=dry_run)
     else:
         print("Rename: skipped because no base name was provided.")
@@ -396,6 +500,7 @@ def run_pipeline(
         convert_files,
         quality,
         resize_percentage,
+        optimize_under_800kb,
         dry_run=dry_run,
     )
 
@@ -410,6 +515,20 @@ def parse_args():
         default=DEFAULT_GENERAL_NAME,
         help='Base name for renamed images. Leave blank or use "0" to skip renaming.',
     )
+    original_name_group = parser.add_mutually_exclusive_group()
+    original_name_group.add_argument(
+        "--keep-original-name",
+        dest="keep_original_name",
+        action="store_true",
+        help="Keep each original filename and append the base name instead of replacing it.",
+    )
+    original_name_group.add_argument(
+        "--replace-original-name",
+        dest="keep_original_name",
+        action="store_false",
+        help="Replace each original filename with the base name and index.",
+    )
+    parser.set_defaults(keep_original_name=DEFAULT_KEEP_ORIGINAL_NAME)
     parser.add_argument("--start", type=int, default=DEFAULT_START_INDEX, help="Starting index.")
     parser.add_argument("--quality", type=int, default=DEFAULT_QUALITY, help="WebP quality, 1-100.")
     parser.add_argument(
@@ -417,6 +536,15 @@ def parse_args():
         type=int,
         default=DEFAULT_RESIZE_PERCENTAGE,
         help="Resize percentage, for example 70.",
+    )
+    parser.add_argument(
+        "--under-800kb",
+        choices=("yes", "no"),
+        default="yes" if DEFAULT_OPTIMIZE_UNDER_800KB else "no",
+        help=(
+            "Use the highest WebP quality below 800 KB (yes), or use --quality "
+            "and --resize exactly as supplied (no)."
+        ),
     )
     parser.add_argument("--dry-run", action="store_true", help="Preview work without changing files.")
     return parser.parse_args()
@@ -427,8 +555,10 @@ if __name__ == "__main__":
     run_pipeline(
         folder_path=args.folder,
         general_name=args.name,
+        keep_original_name=args.keep_original_name,
         start_index=args.start,
         quality=args.quality,
         resize_percentage=args.resize,
+        optimize_under_800kb=args.under_800kb == "yes",
         dry_run=args.dry_run,
     )

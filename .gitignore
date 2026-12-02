@@ -2,3 +2,6 @@ image-comparison
 ._*
 
 *.pyc
+
+*.jpg
+*.png

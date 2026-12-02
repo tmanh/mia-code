@@ -1,0 +1,51 @@
+{
+  "selected": [
+    {
+      "source": "/Users/thupham/Documents/not yet used pin KUC/0-not use/0-not use/160725_2_pinterest_pin-19.webp",
+      "destination": "/Users/thupham/Documents/not yet used pin KUC/0-not use/0-not use/0-ready to use/160725_2_pinterest_pin-19.webp",
+      "url": "https://keepupcooking.com/15-minute-hot-honey-ginger-chicken-breast/"
+    },
+    {
+      "source": "/Users/thupham/Documents/not yet used pin KUC/0-not use/0-not use/261028-pinterest-longan-lotus-seed-dessert-vietnamese-recipe-5.webp",
+      "destination": "/Users/thupham/Documents/not yet used pin KUC/0-not use/0-not use/0-ready to use/261028-pinterest-longan-lotus-seed-dessert-vietnamese-recipe-5.webp",
+      "url": "https://keepupcooking.com/lotus-seed-longan-dessert/"
+    },
+    {
+      "source": "/Users/thupham/Documents/not yet used pin KUC/0-not use/0-not use/261028-pinterest-longan-lotus-seed-dessert-vietnamese-recipe-6.webp",
+      "destination": "/Users/thupham/Documents/not yet used pin KUC/0-not use/0-not use/0-ready to use/261028-pinterest-longan-lotus-seed-dessert-vietnamese-recipe-6.webp",
+      "url": "https://keepupcooking.com/lotus-seed-longan-dessert/"
+    },
+    {
+      "source": "/Users/thupham/Documents/not yet used pin KUC/0-not use/0-not use/261028-pinterest-longan-lotus-seed-dessert-vietnamese-recipe-7.webp",
+      "destination": "/Users/thupham/Documents/not yet used pin KUC/0-not use/0-not use/0-ready to use/261028-pinterest-longan-lotus-seed-dessert-vietnamese-recipe-7.webp",
+      "url": "https://keepupcooking.com/lotus-seed-longan-dessert/"
+    },
+    {
+      "source": "/Users/thupham/Documents/not yet used pin KUC/0-not use/0-not use/261009-pinterest-vietnamese-fried-spring-rolls-cha-gio-4.webp",
+      "destination": "/Users/thupham/Documents/not yet used pin KUC/0-not use/0-not use/0-ready to use/261009-pinterest-vietnamese-fried-spring-rolls-cha-gio-4.webp",
+      "url": "https://keepupcooking.com/vietnamese-fried-spring-rolls-recipe-cha-gio-recipe/"
+    }
+  ],
+  "summary": [
+    {
+      "url": "https://keepupcooking.com/15-minute-hot-honey-ginger-chicken-breast/",
+      "pending_pins": 1,
+      "unused_options": 2,
+      "selected": 1
+    },
+    {
+      "url": "https://keepupcooking.com/lotus-seed-longan-dessert/",
+      "pending_pins": 3,
+      "unused_options": 6,
+      "selected": 3
+    },
+    {
+      "url": "https://keepupcooking.com/vietnamese-fried-spring-rolls-recipe-cha-gio-recipe/",
+      "pending_pins": 1,
+      "unused_options": 6,
+      "selected": 1
+    }
+  ],
+  "used_files_skipped": 38,
+  "pending_pin_count": 268
+}

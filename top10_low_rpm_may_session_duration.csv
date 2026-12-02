@@ -1,0 +1,11 @@
+rank,page,rpm,rpm_views,rpm_revenue,tracker_views,average_session_duration_seconds,average_session_duration_mmss,session_duration_delta_pct,matched_tracker_url,status
+1,/,0.25,247.0,0.06,296.0,24.98,0:25,,keepupcooking.com/,matched canonical URL
+2,/homemade-haidilao-prawn-paste-recipe/,1.39,91.0,0.12,105.0,96.05,1:36,,keepupcooking.com/homemade-haidilao-prawn-paste-recipe/,matched canonical URL
+3,/easy-black-bean-soy-milk-recipe/,2.27,46.0,0.1,64.0,39.5,0:40,,keepupcooking.com/easy-black-bean-soy-milk-recipe/,matched canonical URL
+4,/7-popular-asian-mushroom-types/,3.48,59.0,0.2,76.0,96.93,1:37,,keepupcooking.com/7-popular-asian-mushroom-types/,matched canonical URL
+5,/keto-silken-tofu-pudding/,3.95,48.0,0.18,58.0,89.91,1:30,,keepupcooking.com/keto-silken-tofu-pudding/,matched canonical URL
+6,/che-buoi-recipe-vietnamese-pomelo-sweet-soup/,4.86,48.0,0.23,74.0,97.79,1:38,,keepupcooking.com/che-buoi-recipe-vietnamese-pomelo-sweet-soup/,matched canonical URL
+7,/what-is-pangasius-fish-and-how-to-cook-it/,4.95,63.0,0.31,70.0,100.75,1:41,,keepupcooking.com/what-is-pangasius-fish-and-how-to-cook-it/,matched canonical URL
+8,/vietnamese-black-bean-dessert/,4.96,111.0,0.55,122.0,97.21,1:37,,keepupcooking.com/vietnamese-black-bean-dessert/,matched canonical URL
+9,/20-mango-dessert-recipes-to-try-this-summer/,5.21,109.0,0.56,135.0,149.4,2:29,,keepupcooking.com/20-mango-dessert-recipes-to-try-this-summer/,matched canonical URL
+10,/mango-mascarpone-mousse/,5.65,168.0,0.94,182.0,74.11,1:14,,keepupcooking.com/mango-mascarpone-mousse/,matched canonical URL

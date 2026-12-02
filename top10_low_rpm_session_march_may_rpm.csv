@@ -1,0 +1,11 @@
+rank,page,may_session_duration,may_session_duration_seconds,march_rpm,may_jun_rpm,rpm_delta,rpm_delta_pct,may_jun_views,march_views,tracker_may_views,status
+1,/,0:25,24.98,0.31,0.25,-0.06,-19.35,247.0,220.0,296.0,matched
+2,/homemade-haidilao-prawn-paste-recipe/,1:36,96.05,4.51,1.39,-3.12,-69.18,91.0,80.0,105.0,matched
+3,/easy-black-bean-soy-milk-recipe/,0:40,39.5,5.8,2.27,-3.53,-60.86,46.0,66.0,64.0,matched
+4,/7-popular-asian-mushroom-types/,1:37,96.93,5.89,3.48,-2.41,-40.92,59.0,61.0,76.0,matched
+5,/keto-silken-tofu-pudding/,1:30,89.91,8.91,3.95,-4.96,-55.67,48.0,100.0,58.0,matched
+6,/che-buoi-recipe-vietnamese-pomelo-sweet-soup/,1:38,97.79,9.18,4.86,-4.32,-47.06,48.0,199.0,74.0,matched
+7,/what-is-pangasius-fish-and-how-to-cook-it/,1:41,100.75,14.61,4.95,-9.66,-66.12,63.0,101.0,70.0,matched
+8,/vietnamese-black-bean-dessert/,1:37,97.21,12.67,4.96,-7.71,-60.85,111.0,157.0,122.0,matched
+9,/20-mango-dessert-recipes-to-try-this-summer/,2:29,149.4,0.0,5.21,5.21,,109.0,0,135.0,not found in March
+10,/mango-mascarpone-mousse/,1:14,74.11,16.45,5.65,-10.8,-65.65,168.0,156.0,182.0,matched
