@@ -1,0 +1,165 @@
+import importlib.util
+import io
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+from PIL import Image
+
+TEMP=tempfile.TemporaryDirectory()
+os.environ['PIN_STUDIO_DATA']=TEMP.name
+spec=importlib.util.spec_from_file_location('queue_studio',Path(__file__).parents[1]/'server.py')
+s=importlib.util.module_from_spec(spec);spec.loader.exec_module(s)
+
+
+class ApprovalQueueTests(unittest.TestCase):
+    def setUp(self):
+        s.init()
+        with s.db() as c:
+            for table in ('approval_jobs','pins','articles','article_policies','seasons','export_batches','hosted_images','settings'):
+                c.execute('DELETE FROM '+table)
+        s.WP_CREDS.clear();s.WP_CREDS['KUC']={'username':'test','password':'test'}
+        self.article=s.save_article('KUC','https://keepupcooking.com/recipe/','Recipe','Description','')
+        self.index=0
+
+    def pin(self,**changes):
+        self.index+=1
+        p=s.create_pin(self.article,workflow='csv')
+        raw=io.BytesIO();Image.new('RGB',(20,30),(self.index*30,40,60)).save(raw,'WEBP')
+        s.attach_local_image(p,raw.getvalue())
+        p.update(board_name='Recipes',scheduled_at='2035-12-02T18:00:00+00:00',**changes)
+        self.store(p);return p
+
+    def store(self,p):
+        with s.db() as c:
+            fields=[k for k in p if k!='id']
+            c.execute('UPDATE pins SET '+','.join(k+'=?' for k in fields)+' WHERE id=?',[p[k] for k in fields]+[p['id']])
+
+    def job(self,p):
+        return s.one('SELECT * FROM approval_jobs WHERE pin_id=?',(p['id'],))
+
+    def remote(self,*args,**kwargs):
+        return {'id':self.index,'source_url':'https://keepupcooking.com/uploads/test.webp'}
+
+    def test_next_click_returns_while_previous_upload_is_blocked(self):
+        first=self.pin();second=self.pin();started=threading.Event();release=threading.Event()
+        def upload(*args,**kwargs):
+            started.set();self.assertTrue(release.wait(5));return self.remote()
+        with patch.object(s,'wp_request',side_effect=upload):
+            s.queue_approvals([first['id']])
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                worker=pool.submit(s.process_next_approval)
+                try:
+                    self.assertTrue(started.wait(3))
+                    next_click=pool.submit(s.queue_approvals,[second['id']])
+                    self.assertEqual(next_click.result(timeout=1)['accepted'],[second['id']])
+                    self.assertEqual(self.job(first)['status'],'uploading')
+                    self.assertEqual(self.job(second)['status'],'queued')
+                    self.assertEqual(s.one('SELECT status FROM pins WHERE id=?',(first['id'],))['status'],'draft')
+                finally:release.set()
+                self.assertTrue(worker.result(timeout=3))
+        self.assertEqual(self.job(first)['status'],'approved')
+        self.assertEqual(s.one('SELECT status FROM pins WHERE id=?',(first['id'],))['status'],'ready')
+
+    def test_repeat_click_uploads_once_and_job_hides_snapshot(self):
+        p=self.pin();s.queue_approvals([p['id'],p['id']]);s.queue_approvals([p['id']])
+        self.assertEqual(len(s.approval_jobs()),1);self.assertNotIn('snapshot',s.approval_jobs()[0])
+        with patch.object(s,'wp_request',side_effect=self.remote) as remote:
+            self.assertTrue(s.process_next_approval());self.assertFalse(s.process_next_approval())
+            self.assertFalse(s.queue_approvals([p['id']])['accepted'])
+            self.assertEqual(remote.call_count,1)
+
+    def test_failure_does_not_stop_later_pins_and_requires_explicit_retry(self):
+        first=self.pin();second=self.pin();s.queue_approvals([first['id'],second['id']])
+        with patch.object(s,'wp_request',side_effect=[ValueError('Upload rejected'),self.remote()]):
+            while s.process_next_approval():pass
+        self.assertEqual(self.job(first)['status'],'failed');self.assertEqual(self.job(second)['status'],'approved')
+        self.assertEqual(s.one('SELECT status FROM pins WHERE id=?',(first['id'],))['status'],'draft')
+        self.assertFalse(s.process_next_approval())
+        s.queue_approvals([first['id']]);self.assertEqual(self.job(first)['status'],'queued')
+
+    def test_mixed_validation_failure_does_not_prevent_valid_enqueue(self):
+        valid=self.pin();invalid=self.pin(title='')
+        with patch.object(s,'wp_request') as remote:
+            result=s.queue_approvals([invalid['id'],valid['id']])
+            self.assertEqual(result['accepted'],[valid['id']]);self.assertEqual(len(result['failures']),1)
+            remote.assert_not_called()
+
+    def test_queued_data_is_frozen_and_cancellable(self):
+        p=self.pin();s.queue_approvals([p['id']])
+        with self.assertRaisesRegex(ValueError,'queued'):s.editable_pin(p)
+        with self.assertRaisesRegex(ValueError,'queued'):s.remove_pin(p['id'])
+        s.cancel_approval(p['id']);s.editable_pin(p);self.assertFalse(s.process_next_approval())
+        s.queue_approvals([p['id']]);p['title']='Changed';self.store(p)
+        with patch.object(s,'wp_request') as remote:
+            s.process_next_approval();remote.assert_not_called()
+        self.assertIn('changed after',self.job(p)['error'])
+
+    def test_restart_resumes_waiting_but_does_not_repeat_unknown_upload(self):
+        queued=self.pin();uploading=self.pin();s.queue_approvals([queued['id'],uploading['id']])
+        with s.db() as c:c.execute("UPDATE approval_jobs SET status='uploading' WHERE pin_id=?",(uploading['id'],))
+        s.init()
+        self.assertEqual(self.job(queued)['status'],'queued');self.assertEqual(self.job(uploading)['status'],'uncertain')
+        self.assertFalse(s.queue_approvals([uploading['id']])['accepted'])
+        uploading['media_url']='https://keepupcooking.com/recovered.webp';self.store(uploading)
+        self.assertEqual(s.queue_approvals([uploading['id']])['accepted'],[uploading['id']])
+
+    def test_timeout_after_media_request_requires_reconciliation(self):
+        p=self.pin();s.queue_approvals([p['id']])
+        def unknown(*args,**kwargs):
+            s.APPROVAL_CONTEXT.upload_attempted=True
+            raise TimeoutError('Timed out')
+        with patch.object(s,'wp_request',side_effect=unknown):s.process_next_approval()
+        self.assertEqual(self.job(p)['status'],'uncertain');self.assertFalse(s.queue_approvals([p['id']])['accepted'])
+
+    def test_shared_hosted_image_cannot_be_removed_during_approval(self):
+        first=self.pin();second=self.pin()
+        for p in (first,second):p['media_url']='https://keepupcooking.com/uploads/shared.webp';self.store(p)
+        with s.db() as c:c.execute('INSERT INTO hosted_images VALUES(?,?,?,?)',('KUC',first['image_webp'],first['media_url'],'42'))
+        s.queue_approvals([second['id']])
+        with patch.object(s,'wp_request') as remote:
+            with self.assertRaisesRegex(ValueError,'queued for approval'):s.remove_wordpress_image(first['id'])
+            remote.assert_not_called()
+        self.assertEqual(s.one('SELECT media_url FROM pins WHERE id=?',(second['id'],))['media_url'],second['media_url'])
+
+    def test_queue_api_requires_csrf_returns_jobs_and_preserves_edit_guards(self):
+        import json
+        from http.server import ThreadingHTTPServer
+        from urllib.request import build_opener, ProxyHandler, Request
+        from urllib.error import HTTPError
+        p=self.pin();httpd=ThreadingHTTPServer(('127.0.0.1',0),s.Handler)
+        old_port=s.PORT;s.PORT=httpd.server_port
+        thread=threading.Thread(target=httpd.serve_forever,daemon=True);thread.start()
+        opener=build_opener(ProxyHandler({}));base='http://127.0.0.1:'+str(s.PORT)
+        def post(path,body,csrf=True):
+            headers={'Content-Type':'application/json'}
+            if csrf:headers['X-CSRF-Token']=s.CSRF
+            return opener.open(Request(base+'/api/'+path,data=json.dumps(body).encode(),headers=headers),timeout=2)
+        try:
+            with self.assertRaises(HTTPError):post('approval-queue',{'ids':[p['id']]},False)
+            with post('approval-queue',{'ids':[p['id']]}) as response:self.assertEqual(json.load(response)['accepted'],[p['id']])
+            with opener.open(base+'/api/state') as response:state=json.load(response)
+            self.assertEqual(state['approval_jobs'][0]['status'],'queued');self.assertNotIn('snapshot',state['approval_jobs'][0])
+            with self.assertRaises(HTTPError):post('save',{'id':p['id'],'title':'Unreviewed'})
+            with post('approval-cancel',{'id':p['id']}) as response:self.assertEqual(json.load(response)['jobs'][0]['status'],'cancelled')
+            self.assertEqual(s.one('SELECT title FROM pins')['title'],p['title'])
+        finally:
+            httpd.shutdown();httpd.server_close();thread.join();s.PORT=old_port
+
+    def test_worker_rechecks_annual_cap_and_image_duplicates(self):
+        s.save_article_policy({'id':self.article['id'],'limited':True,'annual_limit':2,'season_ids':[]})
+        pins=[self.pin() for _ in range(3)];s.queue_approvals([p['id'] for p in pins])
+        with patch.object(s,'wp_request',side_effect=self.remote) as remote:
+            while s.process_next_approval():pass
+            self.assertEqual(remote.call_count,2)
+        self.assertEqual(self.job(pins[-1])['status'],'failed');self.assertIn('Limited',self.job(pins[-1])['error'])
+        duplicate=self.pin();duplicate.update(image=pins[0]['image'],image_webp=pins[0]['image_webp']);self.store(duplicate)
+        s.save_article_policy({'id':self.article['id'],'limited':False,'annual_limit':3,'season_ids':[]})
+        s.queue_approvals([duplicate['id']])
+        with patch.object(s,'wp_request') as remote:s.process_next_approval();remote.assert_not_called()
+        self.assertIn('already approved',self.job(duplicate)['error'])
+
+if __name__=='__main__':unittest.main()

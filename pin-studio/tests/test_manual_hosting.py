@@ -68,6 +68,65 @@ class ManualHostingTests(unittest.TestCase):
         with Image.open(s.ASSETS/name) as image:
             self.assertFalse(image.info.get('xmp'))
 
+    def test_approval_uploads_before_becoming_approved_and_can_export(self):
+        pin = self.pin()
+        def upload(*args, **kwargs):
+            self.assertEqual(s.one('SELECT status FROM pins')['status'], 'draft')
+            return self.remote(*args, **kwargs)
+        with patch.object(s, 'wp_request', side_effect=upload) as remote:
+            approved = s.approve_pin(pin['id'])
+            again = s.approve_pin(pin['id'])
+        self.assertEqual(remote.call_count, 1)
+        self.assertEqual(approved['status'], 'ready')
+        self.assertEqual(again['media_url'], approved['media_url'])
+        self.assertEqual(s.create_csv_batch('KUC', [pin['id']])['count'], 1)
+
+    def test_approval_validates_before_upload(self):
+        pin = self.pin()
+        invalid = [('board_name', ''), ('scheduled_at', ''), ('title', ''), ('description', 'x'*501)]
+        for field, value in invalid:
+            with self.subTest(field=field), patch.object(s, 'wp_request') as remote:
+                changed = dict(pin); changed[field] = value; self.store(changed)
+                with self.assertRaises(ValueError): s.approve_pin(pin['id'])
+                remote.assert_not_called()
+                self.assertEqual(s.one('SELECT status FROM pins')['status'], 'draft')
+
+    def test_approval_failure_stays_draft_and_retry_succeeds(self):
+        pin = self.pin()
+        with patch.object(s, 'wp_request', side_effect=ValueError('Upload failed')):
+            with self.assertRaisesRegex(ValueError, 'Upload failed'): s.approve_pin(pin['id'])
+        saved = s.one('SELECT * FROM pins')
+        self.assertEqual(saved['status'], 'draft')
+        self.assertEqual(saved['media_url'], '')
+        with patch.object(s, 'wp_request', side_effect=self.remote):
+            self.assertEqual(s.approve_pin(pin['id'])['status'], 'ready')
+
+    def test_approval_uses_existing_public_url(self):
+        pin = self.pin(); pin['media_url'] = 'https://keepupcooking.com/uploads/existing.webp'; self.store(pin)
+        with patch.object(s, 'wp_request') as remote:
+            approved = s.approve_pin(pin['id'])
+            remote.assert_not_called()
+        self.assertEqual(approved['media_url'], pin['media_url'])
+        self.assertEqual(approved['status'], 'ready')
+
+    def test_approval_blocks_duplicate_removed_and_locked_pins_before_upload(self):
+        pin = self.pin(); other = self.pin(); other['status'] = 'ready'; self.store(other)
+        with patch.object(s, 'wp_request') as remote:
+            with self.assertRaisesRegex(ValueError, 'already approved'): s.approve_pin(pin['id'])
+            for status, removed in [('draft', '2035-01-01'), ('exported', ''), ('published', '')]:
+                pin.update(status=status, removed_at=removed); self.store(pin)
+                with self.assertRaises(ValueError): s.approve_pin(pin['id'])
+            remote.assert_not_called()
+
+    def test_simultaneous_approvals_upload_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        pin = self.pin()
+        with patch.object(s, 'wp_request', side_effect=self.remote) as remote:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(s.approve_pin, [pin['id'], pin['id']]))
+        self.assertEqual(remote.call_count, 1)
+        self.assertTrue(all(result['status'] == 'ready' for result in results))
+
     def test_remember_restore_and_forget_without_plaintext_storage(self):
         saved = {}
         def keychain(site, operation, credentials=None):
@@ -165,7 +224,6 @@ class ManualHostingTests(unittest.TestCase):
                 pin = post('create', {'article':self.article['id']})
                 pin = post('image', {'id':pin['id'],'data':base64.b64encode(self.raw).decode()})
                 post('save', {'id':pin['id'],'board_name':'Recipes','scheduled_local':'2035-12-02T13:00'})
-                with self.assertRaises(HTTPError): post('approve', {'id':pin['id']})
                 remote.assert_not_called()
                 post('wp-connect', {'site':'KUC','username':'owner','password':'never-expose-this'})
                 self.assertEqual(remote.call_count, 1)
@@ -173,8 +231,9 @@ class ManualHostingTests(unittest.TestCase):
                 self.assertNotIn('never-expose-this', state)
                 post('save', {'id':pin['id'],'title':'Reviewed recipe'})
                 self.assertEqual(remote.call_count, 1)
-                uploaded = post('wp-upload', {'id':pin['id']})
-                again = post('wp-upload', {'id':pin['id']})
+                uploaded = post('approve', {'id':pin['id']})
+                self.assertEqual(uploaded['status'], 'ready')
+                again = post('approve', {'id':pin['id']})
                 self.assertEqual(remote.call_count, 2)
                 self.assertEqual(uploaded['media_url'], again['media_url'])
                 post('approve', {'id':pin['id']})

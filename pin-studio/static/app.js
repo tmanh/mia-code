@@ -1,50 +1,107 @@
 const SCHEDULE_ZONE='America/New_York';
-let state,site=localStorage.getItem('pin-site')||'KUC',view='queue',filter='all',editing,calendarMonth=currentCalendarMonth(),scheduleMode='calendar',pending=0,bulkImport=null,bulkSelected=new Set(),bulkSite=null;
+let state,site=localStorage.getItem('pin-site')||'KUC',view='queue',filter='all',editing,calendarMonth=currentCalendarMonth(),scheduleMode='calendar',pending=0,bulkImport=null,bulkSelected=new Set(),bulkSite=null,bulkBatchPage=1,approvalSelected=new Set(),approvalSubmitting=new Set(),approvalPoll=null,refreshVersion=0;
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function toast(s){$('#toast').textContent=s;$('#toast').style.display='block';clearTimeout(window.toastTimer);window.toastTimer=setTimeout(()=>$('#toast').style.display='none',5500)}
 async function api(path,body){pending++;document.body.classList.add('busy');document.body.setAttribute('aria-busy','true');try{let r=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':state.csrf},body:JSON.stringify(body)}:{});let data=await r.json();if(!r.ok)throw Error(data.error||'Request failed');return data}finally{if(--pending===0){document.body.classList.remove('busy');document.body.setAttribute('aria-busy','false')}}}
 async function action(fn){if(action.running)return;action.running=true;try{await fn()}catch(e){toast(e.message);if($('#editor').open)$('#pin-error').textContent=e.message;if(!state)$('#content').innerHTML=empty('Could not open your workspace','Check that the Pin Studio server is running, then try again.','Try again','retry');}finally{action.running=false}}
-async function refresh(){state=await api('state');if(!state.sites.some(s=>s.id===site))site=state.sites[0]?.id;$('#site').innerHTML=state.sites.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');$('#site').value=site;render()}
+async function refresh(){const version=++refreshVersion,next=await api('state');if(version!==refreshVersion)return;state=next;if(!state.sites.some(s=>s.id===site))site=state.sites[0]?.id;$('#site').innerHTML=state.sites.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');$('#site').value=site;render();pollApprovals()}
 function myPins(){return state.pins.filter(p=>p.site_id===site)}
 function date(s){return s?new Date(s).toLocaleString(undefined,{timeZone:SCHEDULE_ZONE,timeZoneName:'short',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):'No publish time'}
-function status(s){return ({draft:'Needs approval',ready:'Ready for CSV',exported:'CSV prepared',uploaded:'Uploaded by you',scheduled:'Scheduled',published:'Published',publishing:'Publishing',uncertain:'Check Pinterest',failed:'Failed',missed:'Missed'})[s]||s}
+function status(s){return ({draft:'Needs approval',ready:'Approved',exported:'CSV prepared',uploaded:'Uploaded by you',scheduled:'Scheduled',published:'Published',publishing:'Publishing',uncertain:'Check Pinterest',failed:'Failed',missed:'Missed'})[s]||s}
+function approvalJob(id){return state?.approval_jobs?.find(j=>j.pin_id===id)}
+function approvalActive(id){return ['queued','uploading'].includes(approvalJob(id)?.status)||approvalSubmitting.has(id)}
+function approvalEligible(p){return !p.removed_at&&['draft','failed','missed'].includes(p.status)&&!approvalActive(p.id)}
 function card(p){
- const removed=!!p.removed_at;
- return `<article class="card">${removed?'<div class="card-main">':`<div class="card-main" tabindex="0" role="button" data-edit="${p.id}" aria-label="Edit ${esc(p.title)}">`}<div class="cover">${p.image?`<img src="/images/${esc(p.image)}" alt="${esc(p.alt_text)}" loading="lazy">`:`<div class="no-photo">${esc(p.title)}<small>Add an image to bring your idea to life</small></div>`}</div><div class="card-body"><span class="status ${esc(p.status)}">${removed?'Removed':status(p.status)}</span><h3>${esc(p.title)}</h3><div class="meta">${esc(removed?'Removed '+date(p.removed_at):date(p.scheduled_at))}</div></div></div><div class="card-actions">${removed?`<button type="button" data-restore="${p.id}">Restore</button>`:`<button type="button" class="remove-pin" data-remove="${p.id}" aria-label="Remove ${esc(p.title)}" ${p.status==='publishing'?'disabled':''}>Remove</button>`}</div></article>`;
+ const removed=!!p.removed_at,job=approvalJob(p.id),active=approvalActive(p.id),eligible=approvalEligible(p);
+ const problem=eligible&&['failed','uncertain'].includes(job?.status)?job.error:'';
+ const label=active?(job?.status==='uploading'?'Uploading…':job?.status==='queued'?'Queued':'Queuing…'):removed?'Removed':status(p.status);
+ const approve=active?`<button type="button" class="approve-pin" disabled>${label}</button>${job?.status==='queued'?`<button type="button" data-cancel-approval="${p.id}">Cancel approval</button>`:''}`:eligible?(job?.status==='uncertain'?`<button type="button" data-edit="${p.id}">Review upload</button>`:`<button type="button" class="approve-pin" data-approve="${p.id}" aria-label="Approve ${esc(p.title)}" title="Queue approval and upload image to WordPress">${job?.status==='failed'?'Retry approval':'Approve'}</button>`):'';
+ const checkbox=eligible&&job?.status!=='uncertain'?`<label class="approval-choice"><input type="checkbox" data-approval-select="${p.id}" ${approvalSelected.has(p.id)?'checked':''} aria-label="Select ${esc(p.title)} for approval"> Select</label>`:'';
+ return `<article class="card">${removed?'<div class="card-main">':`<div class="card-main" tabindex="0" role="button" data-edit="${p.id}" aria-label="Edit ${esc(p.title)}">`}<div class="cover">${p.image?`<img src="/images/${esc(p.image)}" alt="${esc(p.alt_text)}" loading="lazy">`:`<div class="no-photo">${esc(p.title)}<small>Add an image to bring your idea to life</small></div>`}</div><div class="card-body"><span class="status ${active?'approval-active':esc(p.status)}">${esc(label)}</span><h3>${esc(p.title)}</h3><div class="meta">${esc(removed?'Removed '+date(p.removed_at):date(p.scheduled_at))}</div>${problem?`<p class="approval-error">${esc(problem)}</p>`:''}</div></div><div class="card-actions">${removed?`<button type="button" data-restore="${p.id}">Restore</button>`:`${checkbox}${approve}<button type="button" class="remove-pin" data-remove="${p.id}" aria-label="Remove ${esc(p.title)}" ${active||p.status==='publishing'?'disabled':''}>Remove</button>`}</div></article>`;
+}
+function renderApprovalControls(shown=[]){
+ const bar=$('#approval-controls');bar.hidden=view!=='queue'||filter==='removed';if(bar.hidden)return;
+ const eligible=new Set(myPins().filter(p=>approvalEligible(p)&&approvalJob(p.id)?.status!=='uncertain').map(p=>p.id));
+ for(const id of approvalSelected)if(!eligible.has(id))approvalSelected.delete(id);
+ const selectable=shown.filter(p=>eligible.has(p.id));
+ const jobs=(state.approval_jobs||[]).filter(j=>myPins().some(p=>p.id===j.pin_id));
+ const queued=jobs.filter(j=>j.status==='queued').length,uploading=jobs.filter(j=>j.status==='uploading').length,failed=jobs.filter(j=>['failed','uncertain'].includes(j.status)&&myPins().some(p=>p.id===j.pin_id&&['draft','failed','missed'].includes(p.status))).length;
+ bar.innerHTML=`<div><strong>${approvalSelected.size} selected for approval</strong><p>${queued||uploading?`${queued} queued · ${uploading} uploading. Keep choosing Pins while images upload.`:'Select Pins, then approve them together.'}${failed?` ${failed} ${failed===1?'needs':'need'} attention.`:''}</p></div><div class="approval-buttons"><button type="button" data-approval-shown ${selectable.length?'':'disabled'}>Select shown (up to 200)</button><button type="button" data-approval-clear ${approvalSelected.size?'':'disabled'}>Clear</button><button type="button" class="primary" data-approval-many ${approvalSelected.size?'':'disabled'}>Approve selected${approvalSelected.size?' ('+approvalSelected.size+')':''}</button></div>`;
+ bar.dataset.shown=JSON.stringify(selectable.slice(0,200).map(p=>p.id));
+}
+function pollApprovals(){
+ clearTimeout(approvalPoll);
+ if(state?.approval_jobs?.some(j=>['queued','uploading'].includes(j.status)))approvalPoll=setTimeout(async()=>{try{await refresh()}catch{approvalPoll=setTimeout(pollApprovals,2500)}},1200);
+}
+async function enqueueApprovals(ids){
+ ids=[...new Set(ids)].filter(id=>!approvalActive(id));if(!ids.length)return;
+ const pins=ids.map(id=>state.pins.find(p=>p.id===id)).filter(Boolean);
+ if(pins.some(p=>!p.media_url&&!state.wp_connected?.[p.site_id])){approvalConnectionReady(pins.find(p=>!p.media_url&&!state.wp_connected?.[p.site_id]));return;}
+ ids.forEach(id=>approvalSubmitting.add(id));render();
+ try{
+  const result=await api('approval-queue',{ids});state.approval_jobs=result.jobs;
+  result.accepted.forEach(id=>approvalSelected.delete(id));
+  toast(result.failures.length?`${result.accepted.length} queued. ${result.failures.length} need attention; see the Pin cards.`:`${result.accepted.length} ${result.accepted.length===1?'Pin':'Pins'} queued for approval.`);
+ }catch(error){toast(error.message)}
+ finally{ids.forEach(id=>approvalSubmitting.delete(id));render();pollApprovals();}
+}
+function pinPublishTime(pin){const time=Date.parse(pin.scheduled_at);return Number.isFinite(time)?time:Infinity;}
+function renderPinGroups(pins){
+ const sorted=[...pins].sort((a,b)=>{
+  const first=pinPublishTime(a),second=pinPublishTime(b);
+  return (first===second?0:first-second)||a.title.localeCompare(b.title)||a.id.localeCompare(b.id);
+ });
+ const groups=new Map();
+ for(const pin of sorted){
+  const day=pinPublishTime(pin)===Infinity?'':localDay(pin.scheduled_at);
+  if(!groups.has(day))groups.set(day,[]);
+  groups.get(day).push(pin);
+ }
+ return [...groups].map(([day,items])=>{
+  const label=day?new Date(items[0].scheduled_at).toLocaleDateString(undefined,{timeZone:SCHEDULE_ZONE,month:'short',day:'numeric',year:'numeric'}):'No publish time';
+  const counts=new Map();
+  for(const pin of items)counts.set(pin.status,(counts.get(pin.status)||0)+1);
+  const badges=[...counts].map(([key,count])=>`<span class="status ${esc(key)}">${count} ${esc(status(key))}</span>`).join('');
+  const heading='pin-day-'+(day||'unscheduled');
+  return `<section class="pin-day" aria-labelledby="${heading}"><div class="pin-day-header"><h2 id="${heading}">${day?`<time datetime="${day}">${esc(label)}</time>`:label}<span> · ${items.length} ${items.length===1?'pin':'pins'}</span></h2><div class="pin-day-statuses" aria-label="Pin status counts">${badges}</div></div><div class="grid">${items.map(card).join('')}</div></section>`;
+ }).join('');
 }
 function empty(title,body,button,act){return `<div class="empty"><div class="symbol">✳</div><h2>${title}</h2><p>${body}</p>${button?`<button class="primary" data-act="${act}">${button}</button>`:''}</div>`}
-function render(){const pins=myPins(),articles=state.articles.filter(a=>a.site_id===site);$('#nav-count').textContent=pins.length||'';$('#connection').textContent='CSV bulk publishing';document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===view));$('#heading').textContent=({queue:'Pin library',articles:'Your articles',calendar:'Publishing schedule',bulk:'Pinterest bulk upload',seasons:'Seasons & date ranges',settings:'Connections'})[view];$('#subtitle').textContent=({queue:'Create something worth saving.',articles:'Your best stories deserve a second life.',calendar:'A little planning. A steady presence.',bulk:'Prepare a batch here. Upload one CSV to Pinterest.',seasons:'Publish seasonal articles only within their allowed dates.',settings:'Your websites, your accounts, your workspace.'})[view];$('#toolbar').style.display=view==='queue'?'flex':'none';$('#stats').style.display=view==='queue'?'grid':'none';$('#stats').innerHTML=[['Total pins',pins.length],['Needs approval',pins.filter(p=>p.status==='draft').length],['Ready for CSV',pins.filter(p=>p.status==='ready').length],['Exported / uploaded',pins.filter(p=>['exported','uploaded'].includes(p.status)).length]].map(([label,n])=>`<div class="stat"><span>${label}</span><strong>${n}</strong></div>`).join('');
-renderBanner(pins,articles);document.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('selected',b.dataset.filter===filter));$('#search').placeholder=view==='articles'?'Search articles…':'Search pins…';$('#search').setAttribute('aria-label',view==='articles'?'Search articles':'Search pins');if(view==='articles'){$('#toolbar').style.display='flex';$('.tabs').style.display='none'}else{$('.tabs').style.display='flex'}
+function render(){const pins=myPins(),articles=state.articles.filter(a=>a.site_id===site);$('#nav-count').textContent=pins.length||'';$('#connection').textContent='CSV bulk publishing';document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===view));$('#heading').textContent=({queue:'Pin library',articles:'Your articles',calendar:'Publishing schedule',bulk:'Pinterest bulk upload',seasons:'Seasons & date ranges',settings:'Connections'})[view];$('#subtitle').textContent=({queue:'Create something worth saving.',articles:'Your best stories deserve a second life.',calendar:'A little planning. A steady presence.',bulk:'Prepare a batch here. Upload one CSV to Pinterest.',seasons:'Publish seasonal articles only within their allowed dates.',settings:'Your websites, your accounts, your workspace.'})[view];$('#toolbar').style.display=view==='queue'?'flex':'none';$('#stats').style.display=view==='queue'?'grid':'none';$('#stats').innerHTML=[['Total pins',pins.length],['Needs approval',pins.filter(p=>p.status==='draft').length],['Approved',pins.filter(p=>p.status==='ready').length],['Exported / uploaded',pins.filter(p=>['exported','uploaded'].includes(p.status)).length]].map(([label,n])=>`<div class="stat"><span>${label}</span><strong>${n}</strong></div>`).join('');
+renderApprovalControls();renderBanner(pins,articles);document.querySelectorAll('[data-filter]').forEach(b=>b.classList.toggle('selected',b.dataset.filter===filter));$('#search').placeholder=view==='articles'?'Search articles…':'Search pins…';$('#search').setAttribute('aria-label',view==='articles'?'Search articles':'Search pins');if(view==='articles'){$('#toolbar').style.display='flex';$('.tabs').style.display='none'}else{$('.tabs').style.display='flex'}
 $('#article-filter').hidden=view!=='articles';if(view==='bulk')renderBulk();if(view==='seasons')renderSeasons();
-if(view==='queue'){let search=$('#search').value.toLowerCase();const source=filter==='removed'?(state.removed_pins||[]).filter(p=>p.site_id===site):pins;let shown=source.filter(p=>(filter==='removed'||filter==='all'||p.status===filter||(filter==='attention'&&['missed','failed','uncertain'].includes(p.status)))&&(p.title+' '+p.description).toLowerCase().includes(search));$('#content').innerHTML=shown.length?`<div class="grid">${shown.map(card).join('')}</div>`:filter==='removed'?empty('Nothing in Removed','Removed Pins appear here and can be restored.'):empty(pins.length?'No pins in this view':'Good stories start here',pins.length?'Try a different filter or search.':'Import an article, create a design, and build your next Pinterest moment. Everything stays saved on your Mac.','Import articles','import')}
+if(view==='queue'){let search=$('#search').value.toLowerCase();const source=filter==='removed'?(state.removed_pins||[]).filter(p=>p.site_id===site):pins;let shown=source.filter(p=>(filter==='removed'||filter==='all'||p.status===filter||(filter==='attention'&&(['missed','failed','uncertain'].includes(p.status)||['failed','uncertain'].includes(approvalJob(p.id)?.status))))&&(p.title+' '+p.description).toLowerCase().includes(search));renderApprovalControls(shown);$('#content').innerHTML=shown.length?(filter==='removed'?`<div class="grid">${shown.map(card).join('')}</div>`:renderPinGroups(shown)):filter==='removed'?empty('Nothing in Removed','Removed Pins appear here and can be restored.'):empty(pins.length?'No pins in this view':'Good stories start here',pins.length?'Try a different filter or search.':'Import an article, create a design, and build your next Pinterest moment. Everything stays saved on your Mac.','Import articles','import')}
 if(view==='articles')renderArticles(articles);
 if(view==='calendar')renderSchedule(pins);
 if(view==='settings')renderConnections();
 }
 function openImport(){if(bulkImport)return;document.querySelectorAll('dialog[open]').forEach(d=>d.close());$('#import-dialog').showModal()}
-function chooseArticle(){if(!state)return;if(!state.articles.some(a=>a.site_id===site&&!a.blacklisted)){if(state.articles.some(a=>a.site_id===site))return toast('All articles are blacklisted. Review their rules in Articles.');return openImport();};$('#article-search').value='';renderArticleChoices();$('#create-dialog').showModal()}
+function chooseArticle(){if(!state)return;if(!state.articles.some(a=>a.site_id===site))return openImport();;$('#article-search').value='';renderArticleChoices();$('#create-dialog').showModal()}
 async function create(id){let p=await api('create',{article:id});document.querySelectorAll('dialog[open]').forEach(d=>d.close());await refresh();await edit(p.id)}
 async function loadBoards(){$('#boards').innerHTML='';if(!state.connected[site])return;try{const bs=await api('boards?site='+encodeURIComponent(site));$('#boards').innerHTML=bs.map(b=>`<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}catch(e){toast(e.message)}}
-async function edit(id){editing=state.pins.find(p=>p.id===id);$('#pin-id').value=id;for(let k of ['title','description','link','alt_text','board_id'])$('#'+k).value=editing[k];$('#scheduled_at').value=editing.scheduled_at?newYorkLocal(editing.scheduled_at):'';$('#timezone').textContent='New York time (America/New_York) · EST/EDT changes automatically. Repeated fall-back times use the first occurrence.';$('#pin-error').textContent=editing.error;preview();let immutable=['published','publishing','exported','uploaded'].includes(editing.status);$('#pin-form').querySelectorAll('input,textarea,select,button').forEach(el=>{if(!el.hasAttribute('data-close'))el.disabled=immutable});$('#editor-status').innerHTML=`<span class="status ${esc(editing.status)}">${esc(status(editing.status))}</span>`;$('#return-draft').hidden=!['scheduled','ready'].includes(editing.status);$('#approve').hidden=immutable;$('#save-draft').hidden=immutable;setupCsvEditor(immutable);updateEditor();$('#editor').showModal();if(editing.workflow!=='csv')await loadBoards()}
-function preview(){$('#preview').innerHTML=editing.image?`<img src="/images/${esc(editing.image)}" alt="${esc($('#alt_text').value||editing.alt_text)}">`:'Upload a design or generate<br>a template from the article photo.'}
-async function save(){if(!$('#pin-form').reportValidity())throw Error('Check the highlighted fields before saving.');let payload={id:editing.id};for(let k of ['title','description','link','alt_text','board_id','board_name','keywords'])payload[k]=$('#'+k).value;payload.schedule_timezone=SCHEDULE_ZONE;payload.scheduled_local=$('#scheduled_at').value;editing=await api('save',payload);return editing}
+async function edit(id){editing=state.pins.find(p=>p.id===id);$('#pin-id').value=id;for(let k of ['title','description','link','alt_text','board_id'])$('#'+k).value=editing[k];$('#scheduled_at').value=editing.scheduled_at?newYorkLocal(editing.scheduled_at):'';$('#timezone').textContent='New York time (America/New_York) · EST/EDT changes automatically. Repeated fall-back times use the first occurrence.';$('#pin-error').textContent=approvalJob(id)?.error||editing.error;preview();let immutable=approvalActive(id)||['published','publishing','exported','uploaded'].includes(editing.status);$('#pin-form').querySelectorAll('input,textarea,select,button').forEach(el=>{if(!el.hasAttribute('data-close'))el.disabled=immutable});$('#editor-status').innerHTML=`<span class="status ${esc(editing.status)}">${esc(approvalActive(id)?(approvalJob(id)?.status==='uploading'?'Uploading…':'Queued for approval'):status(editing.status))}</span>`;$('#return-draft').hidden=!['scheduled','ready'].includes(editing.status);$('#approve').hidden=immutable;$('#save-draft').hidden=immutable;setupCsvEditor(immutable);setupTemplateEditor();updateEditor();$('#editor').showModal();loadTemplatePhotos();if(editing.workflow!=='csv')await loadBoards()}
+function preview(){resetTextPreview();$('#preview').innerHTML=editing.image?`<img src="/images/${esc(editing.image)}" alt="${esc($('#alt_text').value||editing.alt_text)}">`:'Upload a design or generate<br>a template from the article photo.'}
+async function save(applyMovedText=true){if(!$('#pin-form').reportValidity())throw Error('Check the highlighted fields before saving.');let payload={id:editing.id};for(let k of ['title','description','link','alt_text','board_id','board_name','keywords'])payload[k]=$('#'+k).value;payload.schedule_timezone=SCHEDULE_ZONE;payload.scheduled_local=$('#scheduled_at').value;const moved=applyMovedText&&templateTextPreview?templatePayload():null;editing=await api('save',payload);if(moved){editing=await api('template',{id:editing.id,...moved});preview();setupTemplateEditor(true);updateEditor();}return editing}
 document.addEventListener('click',e=>{let b=e.target.closest('button,[data-edit]');if(!b)return;if(!state&&b.dataset.act!=='retry')return;if(b.dataset.view){view=b.dataset.view;$('#search').value='';render()}if(b.dataset.month){calendarMonth.setMonth(calendarMonth.getMonth()+Number(b.dataset.month));render()}if(b.dataset.scheduleMode){scheduleMode=b.dataset.scheduleMode;render()}if(b.id==='calendar-today'){calendarMonth=currentCalendarMonth();render()}if(b.dataset.act==='create')chooseArticle();if(b.dataset.filter){filter=b.dataset.filter;document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('selected',x===b));render()}if(b.hasAttribute('data-close')){e.preventDefault();if(bulkImport&&b.closest('dialog').id==='import-dialog'){stopBulkImport();return;}b.closest('dialog').close()}if(b.dataset.act==='retry')action(refresh);if(b.dataset.act==='import')openImport();if(b.dataset.create)action(()=>create(b.dataset.create));if(b.dataset.edit)action(()=>edit(b.dataset.edit));if(b.id==='toggle-publishing')action(async()=>{await api('publishing',{enabled:!state.publishing});await refresh()})});
 document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('[data-edit]')){e.preventDefault();action(()=>edit(e.target.dataset.edit))}});
-$('#site').onchange=()=>{if(bulkImport){$('#site').value=bulkImport.site;return;}site=$('#site').value;bulkSelected.clear();localStorage.setItem('pin-site',site);render()};$('#search').oninput=render;$('#new-pin').onclick=()=>state&&chooseArticle();$('#import-from-create').onclick=openImport;
+$('#site').onchange=()=>{if(bulkImport){$('#site').value=bulkImport.site;return;}site=$('#site').value;bulkSelected.clear();approvalSelected.clear();localStorage.setItem('pin-site',site);render()};$('#search').oninput=render;$('#new-pin').onclick=()=>state&&chooseArticle();$('#import-from-create').onclick=openImport;
 $('#import-form').onsubmit=e=>{e.preventDefault();action(async()=>{await api('import',{site,url:$('#article-url').value});$('#import-dialog').close();view='articles';await refresh();toast('Article imported')})};$('#import-wp').onclick=()=>action(async()=>{let button=$('#import-wp');button.disabled=true;try{let a=await api('import-wp',{site,page:$('#wp-page').value});$('#wp-page').value=+$('#wp-page').value+1;await refresh();toast(a.length+' articles imported');$('#import-dialog').close();view='articles';render()}finally{button.disabled=false}});
-$('#pin-form').onsubmit=e=>{e.preventDefault();action(async()=>{await save();$('#editor').close();await refresh();toast('Draft saved')})};$('#approve').onclick=()=>action(async()=>{await save();await api('approve',{id:editing.id});$('#editor').close();await refresh();toast(editing.workflow==='csv'?'Pin approved. Open Bulk upload to export it.':'Pin approved and scheduled')});
-$('#upload').onchange=()=>action(async()=>{let file=$('#upload').files[0];if(!file)return;if(file.size>15000000)throw Error('Choose an image under 15 MB');await save();const data=await new Promise((resolve,reject)=>{let r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=reject;r.readAsDataURL(file)});editing=await api('image',{id:editing.id,data});preview();$('#media_url').value=editing.media_url||'';updateEditor();await refresh();$('#upload').value='';toast('Image replaced')});
-$('#generate').onclick=()=>action(async()=>{await save();editing=await api('template',{id:editing.id,style:$('#template-style').value});preview();$('#media_url').value=editing.media_url||'';updateEditor();await refresh();toast('Template created')});
+$('#pin-form').onsubmit=e=>{e.preventDefault();action(async()=>{await save();$('#editor').close();await refresh();toast('Draft saved')})};$('#approve').onclick=()=>action(async()=>{await save();if(!approvalConnectionReady(editing))return;const id=editing.id;$('#editor').close();await enqueueApprovals([id])});
+$('#upload').onchange=()=>action(async()=>{let file=$('#upload').files[0];if(!file)return;if(file.size>15000000)throw Error('Choose an image under 15 MB');await save(false);const data=await new Promise((resolve,reject)=>{let r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=reject;r.readAsDataURL(file)});editing=await api('image',{id:editing.id,data});preview();$('#media_url').value=editing.media_url||'';updateEditor();await refresh();$('#upload').value='';toast('Image replaced')});
+$('#generate').onclick=()=>action(async()=>{
+ const payload=templatePayload();await save(false);editing=await api('template',{id:editing.id,...payload});
+ await refresh();editing=state.pins.find(p=>p.id===editing.id);preview();$('#media_url').value=editing.media_url||'';setupTemplateEditor(true);updateEditor();toast('Template updated. Review the design, then approve when ready.');
+});
 document.addEventListener('submit',e=>{if(e.target.id==='connect-form'){e.preventDefault();action(async()=>{await api('connect',{site,token:$('#access-token').value});$('#access-token').value='';await refresh();toast('Pinterest connected')})}if(e.target.id==='site-form'){e.preventDefault();action(async()=>{let s=await api('site',{name:$('#site-name').value,url:$('#site-url').value});site=s.id;localStorage.setItem('pin-site',site);await refresh();toast(s.existing?'Website already added — selected '+s.name:'Website added')})}});
 $('#article-search').oninput=renderArticleChoices;$('#pin-form').addEventListener('input',updateEditor);$('#return-draft').onclick=()=>action(async()=>{await api('draft',{id:editing.id});$('#editor').close();await refresh();toast('Pin returned to draft')});
 action(refresh);setInterval(()=>{if(!document.querySelector('dialog[open]')&&!document.activeElement?.matches('input,textarea,select'))action(refresh)},30000);
 
 function safeImage(url){try{const u=new URL(url);return ['http:','https:'].includes(u.protocol)?u.href:''}catch{return ''}}
 function renderBanner(pins,articles){
- const attention=pins.filter(p=>['failed','missed','uncertain'].includes(p.status)).length;
+ const attention=pins.filter(p=>['failed','missed','uncertain'].includes(p.status)||(['draft','failed','missed'].includes(p.status)&&['failed','uncertain'].includes(approvalJob(p.id)?.status))).length;
  $('#workspace-banner').innerHTML=view!=='queue'?'':attention?`<div class="workspace-banner warning"><div><strong>${attention} ${attention===1?'pin needs':'pins need'} your attention</strong><p>Review missed times or publishing errors before scheduling again.</p></div><button data-filter="attention">Review pins →</button></div>`:!pins.length?`<div class="workspace-banner"><div><span class="eyebrow">YOUR FIRST PIN</span><strong>From a great story to a saved idea.</strong><p>Import an article, add a design, then review and schedule your pin.</p></div><button data-act="${articles.length?'create':'import'}">${articles.length?'Create your first pin':'Import your first article'} →</button></div>`:'';
 }
-function renderArticleChoices(){const query=$('#article-search').value.toLowerCase();const articles=state.articles.filter(a=>a.site_id===site&&!a.blacklisted&&a.title.toLowerCase().includes(query));$('#article-choices').innerHTML=articles.length?articles.map(a=>`<div class="article"><h3>${esc(a.title)}</h3><button data-create="${a.id}">Choose</button></div>`).join(''):'<p class="hint">No matching articles.</p>'}
+function renderArticleChoices(){const query=$('#article-search').value.toLowerCase();const articles=state.articles.filter(a=>a.site_id===site&&a.title.toLowerCase().includes(query));$('#article-choices').innerHTML=articles.length?articles.map(a=>`<div class="article"><h3>${esc(a.title)}</h3><button data-create="${a.id}">Choose</button></div>`).join(''):'<p class="hint">No matching articles.</p>'}
 function updateEditor(){
  const csv=editing?.workflow==='csv';
  for(const [key,max] of [['title',100],['description',csv?500:800],['alt_text',500]])$('#'+key+'-count').textContent=$('#'+key).value.length+' / '+max;
@@ -57,10 +114,13 @@ function updateEditor(){
 
 function updateImageHosting(){
  if(!editing)return;
- const locked=['published','publishing','exported','uploaded'].includes(editing.status);
+ const locked=approvalActive(editing.id)||['published','publishing','exported','uploaded'].includes(editing.status);
  const hosted=!!editing.media_url,connected=!!state.wp_connected?.[editing.site_id];
  const owned=hosted&&editing.wp_upload_owned;
  $('#upload').disabled=locked||owned;$('#generate').disabled=locked||owned;
+ $('#template-tools').disabled=locked||owned;
+ $('#move-title').hidden=!editing.template_settings;$('#move-title').disabled=locked||owned;$('#center-title').disabled=locked||owned;
+ $('#text-position-controls').querySelectorAll('input').forEach(input=>input.disabled=locked||owned);$('#generate').textContent=editing.template_settings?'Apply changes':'Create template';
  $('#use-media').disabled=locked||owned;
  $('#image-replace-hint').textContent=owned?'Remove the public upload before replacing this design. Your local artwork will stay saved.':'';
  $('#image-hosting-status').textContent=hosted?'Uploaded · public image ready':editing.image?'Local only · not uploaded':'No image yet';
@@ -90,7 +150,7 @@ async function pollWordpressAuthorization(token){
   if(wordpressAuthorization?.state!==token)return;
   if(result.status==='connected'){
    clearWordpressAuthorization();$('#wp-connect-dialog').close();await refresh();updateImageHosting();
-   toast(result.warning||'WordPress connected. Images stay local until you click Upload image to WordPress.');return;
+   toast(result.warning||'WordPress connected. Click Approve to upload and approve a Pin.');return;
   }
   if(['failed','cancelled','expired'].includes(result.status)){
    clearWordpressAuthorization();$('#wp-auth-status').textContent='';
@@ -215,19 +275,21 @@ function seasonRange(season){
  return `${format(season.start_date)} – ${format(season.end_date)}${season.annual?' · every year':''}`;
 }
 function articleBadges(article){
- if(article.blacklisted)return '<span class="rule-badge blacklisted">Blacklisted</span>';
  const tags=(state.seasons||[]).filter(s=>(article.season_ids||[]).includes(s.id));
- return tags.length?tags.map(s=>`<span class="rule-badge" title="${esc(seasonRange(s))}">${esc(s.name)}</span>`).join(' '):'<span class="rule-badge evergreen">Year-round</span>';
+ const limited=article.limited?`<span class="rule-badge limited" title="${article.annual_used||0} reserved in ${article.annual_year}">Limited · ${article.annual_limit||3}/year</span> `:'';
+ return limited+(tags.length?tags.map(s=>`<span class="rule-badge" title="${esc(seasonRange(s))}">${esc(s.name)}</span>`).join(' '):'<span class="rule-badge evergreen">Year-round</span>');
 }
 function renderArticles(articles){
  const query=$('#search').value.toLowerCase(),filter=$('#article-filter').value;
- const shown=articles.filter(a=>(a.title+' '+a.description).toLowerCase().includes(query)&&(filter==='all'||filter==='blacklisted'&&a.blacklisted||filter==='allowed'&&!a.blacklisted||filter==='seasonal'&&a.season_ids?.length>0));
- $('#content').innerHTML=`<div class="section-bar"><span>${shown.length} articles · ${(articles.filter(a=>a.blacklisted)).length} blacklisted</span><button class="primary" data-act="import">＋ Import articles</button></div>`+(shown.length?`<div class="article-grid">${shown.map(a=>`<article class="article article-tile">${a.image_url?`<img class="article-photo" src="${esc(safeImage(a.image_url))}" alt="" loading="lazy">`:'<div class="article-placeholder">▤</div>'}<div class="article-copy"><div class="rule-badges">${articleBadges(a)}</div><h3>${esc(a.title)}</h3><p>${esc(a.description.slice(0,160))}</p><div class="article-actions"><button data-rules="${a.id}">Season / blacklist</button><button data-create="${a.id}" ${a.blacklisted?'disabled':''}>Create pin</button></div><a class="hint" href="${esc(a.url)}" target="_blank" rel="noreferrer">Read article ↗</a></div></article>`).join('')}</div>`:empty('No matching articles','Import articles or choose another filter.'));
+ const shown=articles.filter(a=>(a.title+' '+a.description).toLowerCase().includes(query)&&(filter==='all'||filter==='limited'&&a.limited||filter==='allowed'&&!a.limited||filter==='seasonal'&&a.season_ids?.length>0));
+ $('#content').innerHTML=`<div class="section-bar"><span>${shown.length} articles · ${(articles.filter(a=>a.limited)).length} limited</span><button class="primary" data-act="import">＋ Import articles</button></div>`+(shown.length?`<div class="article-grid">${shown.map(a=>`<article class="article article-tile">${a.image_url?`<img class="article-photo" src="${esc(safeImage(a.image_url))}" alt="" loading="lazy">`:'<div class="article-placeholder">▤</div>'}<div class="article-copy"><div class="rule-badges">${articleBadges(a)}</div><h3>${esc(a.title)}</h3><p>${esc(a.description.slice(0,160))}</p><div class="article-actions"><button data-rules="${a.id}">Season / limited</button><button data-create="${a.id}" >Create pin</button></div><a class="hint" href="${esc(a.url)}" target="_blank" rel="noreferrer">Read article ↗</a></div></article>`).join('')}</div>`:empty('No matching articles','Import articles or choose another filter.'));
 }
 function openArticleRules(id){
  const article=state.articles.find(a=>a.id===id);
  $('#rules-article-id').value=id;$('#rules-article-title').textContent=article.title;
- $('#article-blacklisted').checked=article.blacklisted;
+ $('#article-limited').checked=article.limited;
+ $('#article-annual-limit').value=String(article.annual_limit||3);
+ updateArticleLimitControls();
  const seasons=(state.seasons||[]).filter(s=>s.site_id===article.site_id);
  $('#article-season-choices').innerHTML=seasons.length?seasons.map(s=>`<label class="check-label"><input type="checkbox" name="season" value="${s.id}" ${(article.season_ids||[]).includes(s.id)?'checked':''}><span>${esc(s.name)}<small class="hint">${esc(seasonRange(s))}</small></span></label>`).join(''):'<p class="hint">Create a date range in Seasons first, then assign it here.</p>';
  $('#article-rules').showModal();
@@ -247,7 +309,8 @@ function setupCsvEditor(immutable){
  for(const field of ['board_name','keywords','media_url'])$('#'+field).value=editing[field]||'';
  $('#csv-image-tools').hidden=!csv;$('#board-name-field').hidden=!csv;$('#keywords-field').hidden=!csv;$('#board-id-field').hidden=csv;
  $('#description').maxLength=csv?500:800;
- $('#approve').textContent=csv?'Approve for CSV':'Approve & schedule';
+ $('#approve').textContent=csv?'Approve':'Approve & schedule';
+ $('#approve').title='Approve and upload image to WordPress';
  const article=state.articles.find(a=>a.id===editing.article_id);
  $('#editor-rule-notice').innerHTML=(article?articleBadges(article):'')+`<p>${csv?'CSV uses the board name and a public image URL. Alt text stays in your local library; Pinterest’s CSV does not include it.':'This is an existing direct-API Pin.'}</p>`;
  if(immutable)$('#editor-rule-notice').innerHTML+='<p>This Pin is locked. Discard its unuploaded batch before editing. Uploaded Pins must be changed in Pinterest.</p>';
@@ -255,15 +318,29 @@ function setupCsvEditor(immutable){
 }
 function renderConnections(){
  const website=state.sites.find(s=>s.id===site);
- $('#content').innerHTML=`<div class="panel"><h2>CSV publishing needs no Pinterest token</h2><p>Prepare your Pins, approve them, then open Bulk upload. Download a CSV and upload it in Pinterest → Settings → Import content.</p><p>Images must be public. Use an existing image URL in the editor, or connect WordPress below to upload finished designs.</p></div><div class="panel"><h2>WordPress image hosting</h2><p>Draft artwork stays on your Mac. Images upload only when you click Upload image to WordPress in the Pin editor.</p><p>${state.wp_connected?.[site]?(state.wp_remembered?.[site]?'Connected · remembered securely in macOS Keychain.':'Connected for this session.'):'Connect this website once to upload designs when you choose.'}</p>${state.wp_connection_errors?.[site]?`<p class="error">${esc(state.wp_connection_errors[site])}</p>`:''}${state.wp_connected?.[site]?'<button type="button" id="wp-disconnect">Disconnect & forget connection</button>':'<button type="button" class="primary" data-wp-connect="true">Connect WordPress</button>'}</div><div class="panel"><h2>Add another website</h2><p>Keep Up Cooking and Mia Wanders are already included in the Website menu.</p><form id="site-form"><label>Website name<input id="site-name" required></label><label>Website URL<input id="site-url" type="url" required placeholder="https://your-blog.com"></label><button>Add website</button></form></div><details class="panel"><summary>Advanced: existing direct Pinterest API connection</summary><p>This is for the earlier API workflow, separate from CSV exports. A working publishing token and Pinterest app approval are required.</p><form id="connect-form"><label>Access token<input id="access-token" type="password" autocomplete="off" required></label><button>Connect & load boards</button></form></details><div class="panel"><h2>Back up your library</h2><p>This backup contains all local Pin records. To upload to Pinterest, use a prepared batch from Bulk upload instead.</p><a href="/api/export" download="pins-backup.csv">Download library backup</a></div>`;
+ $('#content').innerHTML=`<div class="panel"><h2>CSV publishing needs no Pinterest token</h2><p>Prepare your Pins, approve them, then open Bulk upload. Download a CSV and upload it in Pinterest → Settings → Import content.</p><p>Images must be public. Use an existing image URL in the editor, or connect WordPress below to upload finished designs.</p></div><div class="panel"><h2>WordPress image hosting</h2><p>Draft artwork stays on your Mac. Click Approve to upload the image to WordPress and mark the Pin Approved. You can also upload an image separately in the editor.</p><p>${state.wp_connected?.[site]?(state.wp_remembered?.[site]?'Connected · remembered securely in macOS Keychain.':'Connected for this session.'):'Connect this website once to upload designs when you choose.'}</p>${state.wp_connection_errors?.[site]?`<p class="error">${esc(state.wp_connection_errors[site])}</p>`:''}${state.wp_connected?.[site]?'<button type="button" id="wp-disconnect">Disconnect & forget connection</button>':'<button type="button" class="primary" data-wp-connect="true">Connect WordPress</button>'}</div><div class="panel"><h2>Add another website</h2><p>Keep Up Cooking and Mia Wanders are already included in the Website menu.</p><form id="site-form"><label>Website name<input id="site-name" required></label><label>Website URL<input id="site-url" type="url" required placeholder="https://your-blog.com"></label><button>Add website</button></form></div><details class="panel"><summary>Advanced: existing direct Pinterest API connection</summary><p>This is for the earlier API workflow, separate from CSV exports. A working publishing token and Pinterest app approval are required.</p><form id="connect-form"><label>Access token<input id="access-token" type="password" autocomplete="off" required></label><button>Connect & load boards</button></form></details><div class="panel"><h2>Back up your library</h2><p>This backup contains all local Pin records. To upload to Pinterest, use a prepared batch from Bulk upload instead.</p><a href="/api/export" download="pins-backup.csv">Download library backup</a></div>`;
 }
 function renderBulk(){
- if(bulkSite!==site){bulkSelected.clear();bulkSite=site;}
+ if(bulkSite!==site){bulkSelected.clear();bulkSite=site;bulkBatchPage=1;}
  const pins=myPins().filter(p=>p.workflow==='csv'&&['draft','ready'].includes(p.status)).sort((a,b)=>(a.scheduled_at||'').localeCompare(b.scheduled_at||''));
  const eligible=new Set(pins.filter(p=>p.status==='ready'&&!p.csv_error&&!p.rule_error).map(p=>p.id));
  bulkSelected=new Set([...bulkSelected].filter(id=>eligible.has(id)));
- const batches=(state.batches||[]).filter(b=>b.site_id===site);
- $('#content').innerHTML=`<div class="workspace-banner"><div><strong>One CSV. Up to 200 Pins.</strong><p>Approve each Pin first. CSV publish times stay in New York time, exactly as entered: 14:45 exports as 14:45. The blacklist and exact season ranges are checked again when the batch is created.</p></div></div><div class="panel bulk-instructions"><h2>Upload in three steps</h2><ol><li>Select approved Pins and create a batch below.</li><li>Download its CSV and upload it before the first scheduled time in <strong>Pinterest → Settings → Import content → Upload .csv</strong>.</li><li>After Pinterest accepts it, mark that batch as uploaded here.</li></ol><p class="hint">Exporting does not send anything to Pinterest. Keep image URLs accessible through the last scheduled date. Uploaded schedules run on Pinterest even when this Mac is off.</p></div><div class="section-bar"><div><strong id="bulk-count">${bulkSelected.size} / 200 selected</strong><small class="hint">${eligible.size} approved and eligible</small></div><div class="calendar-controls"><button data-select-ready>Select ready (up to 200)</button><button data-clear-selection>Clear</button><button class="primary" id="make-batch" ${bulkSelected.size?'':'disabled'}>Create CSV batch</button></div></div>${pins.length?`<div class="bulk-table-wrap"><table class="bulk-table"><thead><tr><th scope="col">Select</th><th scope="col">Pin</th><th scope="col">Board</th><th scope="col">Publish time (New York)</th><th scope="col">Readiness</th></tr></thead><tbody>${pins.map(p=>{const error=p.rule_error||p.csv_error;return `<tr><td><input type="checkbox" data-pin-check="${p.id}" aria-label="Select ${esc(p.title)}" ${bulkSelected.has(p.id)?'checked':''} ${eligible.has(p.id)?'':'disabled'}></td><td><button class="text-button" data-edit="${p.id}">${esc(p.title)}</button></td><td>${esc(p.board_name||'Not set')}</td><td>${esc(date(p.scheduled_at))}</td><td>${error?`<span class="error">${esc(error)}</span>`:`<span class="status ${esc(p.status)}">${status(p.status)}</span>`}</td></tr>`;}).join('')}</tbody></table></div>`:empty('No Pins waiting for export','Create a Pin from an article, add its public image, choose a board and time, then approve it.')}<h2 class="batch-heading">Your CSV batches</h2><p class="hint">“Uploaded” is your own confirmation, not a status received from Pinterest. Don’t upload the same batch twice.</p>${batches.length?batches.map(b=>`<div class="batch-row"><div><strong>${b.count} Pins · ${esc(date(b.created_at))}</strong><p class="hint">${b.status==='uploaded'?'Marked uploaded by you':b.status==='void'?'Discarded — do not upload the old file':'Prepared — upload to Pinterest next'}</p><small class="hint">Batch ${esc(b.id.slice(0,12))}</small>${b.status!=='void'&&b.blocked_reason?`<p class="error">${esc(b.blocked_reason)}</p>`:''}</div><div class="batch-actions">${b.status!=='void'&&!b.blocked_reason?`<a class="button-link" href="/api/batch-csv?id=${b.id}" download>Download CSV</a>`:''}${b.status==='prepared'?`<button data-batch-uploaded="${b.id}">I uploaded this</button><button data-batch-void="${b.id}">Discard (not uploaded)</button>`:''}</div></div>`).join(''):''}`;
+ const batches=(state.batches||[]).filter(b=>b.site_id===site).sort((a,b)=>b.created_at.localeCompare(a.created_at));
+ $('#content').innerHTML=`<div class="workspace-banner"><div><strong>One CSV. Up to 200 Pins.</strong><p>Approve each Pin first. CSV publish times stay in New York time, exactly as entered: 14:45 exports as 14:45. Annual limits and exact season ranges are checked again when the batch is created.</p></div></div><div class="panel bulk-instructions"><h2>Upload in three steps</h2><ol><li>Select approved Pins and create a batch below.</li><li>Download its CSV and upload it before the first scheduled time in <strong>Pinterest → Settings → Import content → Upload .csv</strong>.</li><li>After Pinterest accepts it, mark that batch as uploaded here.</li></ol><p class="hint">Exporting does not send anything to Pinterest. Keep image URLs accessible through the last scheduled date. Uploaded schedules run on Pinterest even when this Mac is off.</p></div><div class="section-bar"><div><strong id="bulk-count">${bulkSelected.size} / 200 selected</strong><small class="hint">${eligible.size} approved and eligible</small></div><div class="calendar-controls"><button data-select-ready>Select approved (up to 200)</button><button data-clear-selection>Clear</button><button class="primary" id="make-batch" ${bulkSelected.size?'':'disabled'}>Create CSV batch</button>${renderLatestBatchDownload(batches)}<a class="button-link" id="upload-csv-pinterest" href="https://www.pinterest.com/settings/bulk-create-pins/" target="_blank" rel="noopener noreferrer">Upload CSV to Pinterest</a></div></div>${pins.length?`<div class="bulk-table-wrap"><table class="bulk-table"><thead><tr><th scope="col">Select</th><th scope="col">Pin</th><th scope="col">Board</th><th scope="col">Publish time (New York)</th><th scope="col">Readiness</th></tr></thead><tbody>${pins.map(p=>{const error=p.rule_error||p.csv_error;return `<tr><td><input type="checkbox" data-pin-check="${p.id}" aria-label="Select ${esc(p.title)}" ${bulkSelected.has(p.id)?'checked':''} ${eligible.has(p.id)?'':'disabled'}></td><td><button class="text-button" data-edit="${p.id}">${esc(p.title)}</button></td><td>${esc(p.board_name||'Not set')}</td><td>${esc(date(p.scheduled_at))}</td><td>${error?`<span class="error">${esc(error)}</span>`:`<span class="status ${esc(p.status)}">${status(p.status)}</span>`}</td></tr>`;}).join('')}</tbody></table></div>`:empty('No Pins waiting for export','Create a Pin from an article, add its public image, choose a board and time, then approve it.')}${renderBatchHistory(batches)}`;
+}
+function renderLatestBatchDownload(batches){
+ const latest=batches[0];
+ const reason=!latest?'Create a CSV batch first.':latest.status==='void'?'The latest batch was discarded. Create a new batch.':latest.blocked_reason;
+ return reason?`<button type="button" id="download-latest-batch" disabled title="${esc(reason)}">Download latest CSV</button>`:`<a class="button-link" id="download-latest-batch" href="/api/batch-csv?id=${encodeURIComponent(latest.id)}" download title="Download the latest batch · ${latest.count} Pins">Download latest CSV</a>`;
+}
+function renderBatchHistory(batches){
+ const pageSize=10,totalPages=Math.max(1,Math.ceil(batches.length/pageSize));
+ bulkBatchPage=Math.min(Math.max(1,bulkBatchPage),totalPages);
+ const start=(bulkBatchPage-1)*pageSize,visible=batches.slice(start,start+pageSize);
+ const rows=visible.map(b=>`<div class="batch-row"><div><strong>${b.count} Pins · ${esc(date(b.created_at))}</strong><p class="hint">${b.status==='uploaded'?'Marked uploaded by you':b.status==='void'?'Discarded — do not upload the old file':'Prepared — upload to Pinterest next'}</p><small class="hint">Batch ${esc(b.id.slice(0,12))}</small>${b.status!=='void'&&b.blocked_reason?`<p class="error">${esc(b.blocked_reason)}</p>`:''}</div><div class="batch-actions">${b.status!=='void'&&!b.blocked_reason?`<a class="button-link" href="/api/batch-csv?id=${b.id}" download>Download CSV</a>`:''}${b.status==='prepared'?`<button data-batch-uploaded="${b.id}">I uploaded this</button><button data-batch-void="${b.id}">Discard (not uploaded)</button>`:''}</div></div>`).join('');
+ const pages=Array.from({length:totalPages},(_,i)=>`<button type="button" data-batch-page="${i+1}" ${bulkBatchPage===i+1?'aria-current="page"':''} aria-label="CSV batches page ${i+1}">${i+1}</button>`).join('');
+ const pagination=batches.length>pageSize?`<nav class="batch-pagination" aria-label="CSV batch pages"><span class="hint">${start+1}–${Math.min(start+pageSize,batches.length)} of ${batches.length} batches · Page ${bulkBatchPage} of ${totalPages}</span><div class="batch-page-buttons"><button type="button" data-batch-page="${bulkBatchPage-1}" ${bulkBatchPage===1?'disabled':''}>Previous</button>${pages}<button type="button" data-batch-page="${bulkBatchPage+1}" ${bulkBatchPage===totalPages?'disabled':''}>Next</button></div></nav>`:'';
+ return `<section id="csv-batch-history" aria-labelledby="csv-batch-heading"><h2 id="csv-batch-heading" class="batch-heading">Your CSV batches</h2><p class="hint">“Uploaded” is your own confirmation, not a status received from Pinterest. Don’t upload the same batch twice.</p>${rows}${pagination}</section>`;
 }
 function updateBulkCount(){
  $('#bulk-count').textContent=bulkSelected.size+' / 200 selected';$('#make-batch').disabled=!bulkSelected.size;
@@ -276,7 +353,7 @@ async function hostImage(path,payload){
 $('#article-filter').onchange=render;
 $('#article-rules-form').onsubmit=e=>{e.preventDefault();action(async()=>{
  const ids=[...$('#article-season-choices').querySelectorAll('input:checked')].map(el=>el.value);
- await api('article-policy',{id:$('#rules-article-id').value,blacklisted:$('#article-blacklisted').checked,season_ids:ids});
+ await api('article-policy',{id:$('#rules-article-id').value,limited:$('#article-limited').checked,annual_limit:Number($('#article-annual-limit').value),season_ids:ids});
  $('#article-rules').close();await refresh();toast('Article rules saved. Existing uploaded Pins must be managed in Pinterest.');
 });};
 $('#wp-upload').onclick=()=>action(async()=>{
@@ -303,7 +380,8 @@ document.addEventListener('click',event=>{
  if(button.hasAttribute('data-reset-season'))renderSeasons();
  if(button.hasAttribute('data-select-ready')){bulkSelected=new Set(myPins().filter(p=>p.workflow==='csv'&&p.status==='ready'&&!p.rule_error&&!p.csv_error).sort((a,b)=>a.scheduled_at.localeCompare(b.scheduled_at)).slice(0,200).map(p=>p.id));renderBulk();}
  if(button.hasAttribute('data-clear-selection')){bulkSelected.clear();renderBulk();}
- if(button.id==='make-batch')action(async()=>{const result=await api('batch',{site,ids:[...bulkSelected]});bulkSelected.clear();await refresh();toast(result.count+' Pins saved in a CSV batch. Download the file below.');});
+ if(button.dataset.batchPage){bulkBatchPage=Number(button.dataset.batchPage);renderBulk();$('#csv-batch-history').scrollIntoView({block:'start'});}
+ if(button.id==='make-batch')action(async()=>{const result=await api('batch',{site,ids:[...bulkSelected]});bulkSelected.clear();bulkBatchPage=1;await refresh();toast(result.count+' Pins saved in a CSV batch. Click Download latest CSV.');});
  if(button.dataset.batchUploaded)action(async()=>{await api('batch-status',{id:button.dataset.batchUploaded,status:'uploaded'});await refresh();toast('Batch marked uploaded by you. Check Pinterest for actual scheduling status.');});
  if(button.dataset.batchVoid&&confirm('Only discard this batch if you have NOT uploaded it to Pinterest. Its Pins will return to draft. Delete or ignore any old CSV copies. Continue?'))action(async()=>{await api('batch-status',{id:button.dataset.batchVoid,status:'void',not_uploaded:true});await refresh();toast('Batch discarded. Its Pins are drafts again.');});
  if(button.dataset.wpConnect)openWordpressConnect(site);
@@ -317,13 +395,24 @@ document.addEventListener('submit',event=>{
   try{
    const result=await api('wp-connect',{site:wordpressConnectionSite,username:$('#wp-user').value,password:$('#wp-password').value,remember:$('#wp-remember').checked});
    $('#wp-password').value='';$('#wp-connect-dialog').close();await refresh();updateImageHosting();
-   toast(result.warning||'WordPress connected. No image uploaded. Click Upload image to WordPress when ready.');
+   toast(result.warning||'WordPress connected. Click Approve to upload and approve a Pin.');
   }catch(error){$('#wp-connect-error').textContent=error.message;}
  });}
 });
 
 $('#convert-csv').onclick=()=>action(async()=>{await save();const id=editing.id;await api('csv-mode',{id});$('#editor').close();await refresh();await edit(id);toast('Converted to CSV. Set a board name and public image before approving.');});
 
+function approvalConnectionReady(pin){
+ if(pin.media_url||state.wp_connected?.[pin.site_id])return true;
+ openWordpressConnect(pin.site_id);
+ toast('Connect WordPress, then click Approve again to upload and approve this Pin.');
+ return false;
+}
+async function approveLibraryPin(id){
+ const pin=state.pins.find(p=>p.id===id);
+ if(!pin||!approvalEligible(pin))return;
+ await enqueueApprovals([id]);
+}
 async function removeLibraryPin(id){
  const pin=state.pins.find(p=>p.id===id);
  if(!pin)return;
@@ -336,6 +425,128 @@ async function removeLibraryPin(id){
 }
 document.addEventListener('click',event=>{
  const button=event.target.closest('button');if(!button||!state)return;
+ if(button.dataset.approve)approveLibraryPin(button.dataset.approve);
+ if(button.hasAttribute('data-approval-shown')){approvalSelected=new Set(JSON.parse($('#approval-controls').dataset.shown||'[]'));render();}
+ if(button.hasAttribute('data-approval-clear')){approvalSelected.clear();render();}
+ if(button.hasAttribute('data-approval-many'))enqueueApprovals([...approvalSelected]);
+ if(button.dataset.cancelApproval)(async()=>{try{const result=await api('approval-cancel',{id:button.dataset.cancelApproval});state.approval_jobs=result.jobs;render();pollApprovals();}catch(error){toast(error.message)}})();
  if(button.dataset.remove)action(()=>removeLibraryPin(button.dataset.remove));
  if(button.dataset.restore)action(async()=>{await api('restore',{id:button.dataset.restore});await refresh();toast('Pin restored. Unexported Pins need approval before publishing.');});
 });
+
+document.addEventListener('change',event=>{const input=event.target;if(!input.matches('[data-approval-select]'))return;const id=input.dataset.approvalSelect;if(input.checked&&approvalSelected.size>=200){input.checked=false;toast('Choose up to 200 Pins at a time.');return;}if(input.checked)approvalSelected.add(id);else approvalSelected.delete(id);renderApprovalControls([...document.querySelectorAll('[data-approval-select]')].map(el=>state.pins.find(p=>p.id===el.dataset.approvalSelect)).filter(Boolean));});
+
+const TEMPLATE_PALETTES={forest:['#153e35','#eff6ef'],berry:['#731f42','#fff2f5'],midnight:['#172b4d','#f3f6fc'],terracotta:['#873f2b','#fcf0e5'],gold:['#684719','#fff8df'],plum:['#532d61','#f7effa']};
+let templatePhotos=[],templatePhotoSelection=[],templatePhotoRequest=0;
+function setupTemplateEditor(keepPhotos=false){
+ let settings={};try{settings=JSON.parse(editing.template_settings||'{}')}catch{}
+ if(!keepPhotos){templatePhotoRequest++;templatePhotos=[];$('#template-photo-status').textContent='Loading article photos…';}
+ $('#template-style').value=settings.style||'forest';
+ const colors=TEMPLATE_PALETTES[settings.style]||TEMPLATE_PALETTES.forest;
+ $('#template-ink').value=settings.ink||colors[0];$('#template-paper').value=settings.paper||colors[1];
+ $('#template-layout').value=settings.layout||'editorial_photo_hero';
+ const displayHeadline=editing.title.length<=40?editing.title:editing.title.slice(0,40).replace(/\s+\S*$/,'');
+ for(const field of ['eyebrow','headline','subhead','caption'])$('#editorial-'+field).value=settings.editorial_text?.[field]||(field==='headline'?displayHeadline:'');
+ templatePhotoSelection=(settings.sources||[]).map(photo=>photo.url);
+ $('#template-photo-slot').value='0';renderTemplatePhotos();
+}
+function renderTemplatePhotos(){
+ $('#editorial-text-fields').hidden=!$('#template-layout').value.startsWith('editorial_');
+ const split=twoTemplatePhotos();
+ $('#template-photo-slot-field').hidden=!split;
+ const slot=split?Number($('#template-photo-slot').value):0;
+ $('#template-photo-options').innerHTML=templatePhotos.map((photo,index)=>{
+  const selected=templatePhotoSelection[slot]===photo.url;
+  return `<button type="button" class="template-photo-choice" data-template-photo="${index}" aria-pressed="${selected}" aria-label="Use ${esc(photo.alt||'article photo '+(index+1))}${split?' as '+(slot?'bottom':'top')+' photo':''}"><img src="${esc(safeImage(photo.thumbnail_url||photo.url))}" alt="${esc(photo.alt)}" loading="lazy" referrerpolicy="no-referrer"><span>${selected?'✓ ':''}${photo.featured?'Featured photo':'Photo '+(index+1)}</span></button>`;
+ }).join('');
+ const count=templatePhotoSelection.slice(0,split?2:1).filter(Boolean).length;
+ $('#template-photo-selection').textContent=count?(split?count+' of 2 photos selected. Choose the top or bottom slot to change it.':'Photo selected. Apply changes to update the template.'):'Choose a photo, then apply the template.';
+}
+async function loadTemplatePhotos(force=false){
+ const pinId=editing.id,articleId=editing.article_id,request=++templatePhotoRequest;
+ $('#template-photo-status').textContent='Loading article photos…';$('#refresh-template-photos').disabled=true;
+ try{
+  const result=await api('article-photos?article='+encodeURIComponent(articleId)+(force?'&refresh=1':''));
+  if(editing.id!==pinId||request!==templatePhotoRequest)return;
+  templatePhotos=result.photos;
+  if(!templatePhotoSelection.length&&templatePhotos.length)templatePhotoSelection=[templatePhotos[0].url];
+  if(twoTemplatePhotos()&&!templatePhotoSelection[1]&&templatePhotos.length>1)templatePhotoSelection[1]=templatePhotos[1].url;
+  $('#template-photo-status').textContent=result.warning||templatePhotos.length+' photos from the linked article';renderTemplatePhotos();
+ }catch(error){if(editing.id===pinId&&request===templatePhotoRequest)$('#template-photo-status').textContent='Could not load photos. '+error.message+' Try Refresh photos.';}
+ finally{if(editing.id===pinId&&request===templatePhotoRequest)$('#refresh-template-photos').disabled=false;}
+}
+$('#template-style').onchange=()=>{const colors=TEMPLATE_PALETTES[$('#template-style').value];if(colors){$('#template-ink').value=colors[0];$('#template-paper').value=colors[1];}queueTextPreview();};
+for(const id of ['template-ink','template-paper'])$('#'+id).oninput=()=>{$('#template-style').value='custom';queueTextPreview();};
+$('#template-layout').onchange=()=>{if(templateTextPreview)textPositionReset=true;if(twoTemplatePhotos()&&!templatePhotoSelection[1]&&templatePhotos.length>1)templatePhotoSelection[1]=templatePhotos[1].url;renderTemplatePhotos();queueTextPreview();};
+$('#template-photo-slot').onchange=renderTemplatePhotos;
+$('#refresh-template-photos').onclick=()=>loadTemplatePhotos(true);
+$('#template-photo-options').onclick=event=>{const button=event.target.closest('[data-template-photo]');if(!button||$('#template-tools').disabled)return;const slot=twoTemplatePhotos()?Number($('#template-photo-slot').value):0;templatePhotoSelection[slot]=templatePhotos[Number(button.dataset.templatePhoto)].url;renderTemplatePhotos();queueTextPreview();};
+
+function updateArticleLimitControls(){
+ const article=state.articles.find(a=>a.id===$('#rules-article-id').value);
+ const limited=$('#article-limited').checked,used=article?.annual_used||0;
+ $('#article-annual-limit-field').hidden=!limited;$('#article-annual-limit').disabled=!limited;
+ $('#article-limit-usage').textContent=limited?`${used} ${used===1?'Pin':'Pins'} already reserved or published in ${article?.annual_year||new Date().toLocaleDateString('en-CA',{timeZone:SCHEDULE_ZONE,year:'numeric'})}. Maximum ${$('#article-annual-limit').value} for this URL.`:'';
+}
+$('#article-limited').onchange=updateArticleLimitControls;
+$('#article-annual-limit').onchange=updateArticleLimitControls;
+
+let templateTextPreview=null,textPreviewRequest=0,textPreviewTimer=null,textPositionReset=false;
+function templatePayload(){
+ const result={style:$('#template-style').value,ink:$('#template-ink').value,paper:$('#template-paper').value,layout:$('#template-layout').value,photos:templatePhotoSelection.filter(Boolean).slice(0,twoTemplatePhotos()?2:1)};
+ if(result.layout.startsWith('editorial_'))result.editorial_text=Object.fromEntries(['eyebrow','headline','subhead','caption'].map(field=>[field,$('#editorial-'+field).value]));
+ if(textPositionReset)result.text_position=null;else if(templateTextPreview)result.text_position={...templateTextPreview.position};
+ return result;
+}
+function resetTextPreview(){
+ textPreviewRequest++;clearTimeout(textPreviewTimer);templateTextPreview=null;textPositionReset=false;
+ $('#preview').classList.remove('text-editing');$('#text-position-controls').hidden=true;$('#center-title').hidden=true;$('#move-title').textContent='Move title';
+}
+function positionTitle(x,y){
+ if(!templateTextPreview)return;
+ const p=templateTextPreview;
+ p.position={x:Math.max(0,Math.min(p.canvas_width-p.width,x)),y:Math.max(0,Math.min(p.canvas_height-p.height,y))};
+ const title=$('#movable-title');if(!title)return;
+ title.style.left=(p.position.x/p.canvas_width*100)+'%';title.style.top=(p.position.y/p.canvas_height*100)+'%';
+ $('#title-x').value=(p.position.x/p.canvas_width*100).toFixed(1);$('#title-y').value=(p.position.y/p.canvas_height*100).toFixed(1);
+ $('#title-x').max=((p.canvas_width-p.width)/p.canvas_width*100).toFixed(1);$('#title-y').max=((p.canvas_height-p.height)/p.canvas_height*100).toFixed(1);
+ title.setAttribute('aria-label','Move Pin title. Horizontal '+$('#title-x').value+' percent, vertical '+$('#title-y').value+' percent. Use arrow keys to move.');
+}
+async function loadTextPreview(){
+ const id=editing.id,request=++textPreviewRequest,payload=templatePayload();
+ $('#move-title').disabled=true;
+ try{
+  const result=await api('template-preview',{id,...payload,title:$('#title').value,link:$('#link').value});
+  if(request!==textPreviewRequest||editing.id!==id||!$('#editor').open)return;
+  templateTextPreview=result;textPositionReset=false;$('#preview').classList.add('text-editing');
+  $('#preview').innerHTML=`<img class="template-preview-base" src="/images/${esc(result.base_image)}" alt="Template background"><div id="movable-title" class="movable-title" role="button" tabindex="0" style="width:${result.width/result.canvas_width*100}%;height:${result.height/result.canvas_height*100}%"><img src="/images/${esc(result.text_image)}" alt="${esc($('#title').value)}" draggable="false"></div>`;
+  $('#text-position-controls').hidden=false;$('#center-title').hidden=false;$('#move-title').textContent='Refresh movable preview';positionTitle(result.position.x,result.position.y);
+  const title=$('#movable-title');
+  title.onpointerdown=event=>{
+   if(event.button!==0)return;event.preventDefault();title.focus();
+   const bounds=$('#preview').getBoundingClientRect();
+   // Keep client coordinates separate from the title's canvas coordinates.
+   const clientX=event.clientX,clientY=event.clientY,origin={...templateTextPreview.position};
+   title.setPointerCapture(event.pointerId);title.classList.add('dragging');
+   title.onpointermove=move=>{if(move.pointerId===event.pointerId)positionTitle(origin.x+(move.clientX-clientX)/bounds.width*result.canvas_width,origin.y+(move.clientY-clientY)/bounds.height*result.canvas_height);};
+   const finish=()=>{title.onpointermove=null;title.classList.remove('dragging');};title.onpointerup=finish;title.onpointercancel=finish;title.onlostpointercapture=finish;
+  };
+  title.onkeydown=event=>{const step=event.shiftKey?10:1,delta={ArrowLeft:[-step,0],ArrowRight:[step,0],ArrowUp:[0,-step],ArrowDown:[0,step]}[event.key];if(delta){event.preventDefault();positionTitle(templateTextPreview.position.x+delta[0],templateTextPreview.position.y+delta[1]);}};
+ }finally{if(request===textPreviewRequest&&editing.id===id)updateImageHosting();}
+}
+function queueTextPreview(){
+ if(!templateTextPreview)return;
+ clearTimeout(textPreviewTimer);textPreviewTimer=setTimeout(()=>{if(templateTextPreview&&$('#editor').open&&!action.running)loadTextPreview().catch(error=>toast(error.message));},350);
+}
+$('#move-title').onclick=()=>action(loadTextPreview);
+$('#center-title').onclick=()=>{if(templateTextPreview)positionTitle(templateTextPreview.default_position.x,templateTextPreview.default_position.y);};
+for(const id of ['title-x','title-y'])$('#'+id).oninput=()=>{
+ if(!templateTextPreview)return;
+ const x=Number($('#title-x').value),y=Number($('#title-y').value);
+ if(Number.isFinite(x)&&Number.isFinite(y))positionTitle(x/100*templateTextPreview.canvas_width,y/100*templateTextPreview.canvas_height);
+};
+$('#title').addEventListener('input',queueTextPreview);
+
+for(const field of ['eyebrow','headline','subhead','caption'])$('#editorial-'+field).addEventListener('input',queueTextPreview);
+
+function twoTemplatePhotos(){return ['split','editorial_photo_duo'].includes($('#template-layout').value);}

@@ -85,7 +85,10 @@ class StudioTests(unittest.TestCase):
    state=json.load(urllib.request.urlopen(base+'/api/state'));self.assertFalse(state['publishing'])
    with self.assertRaises(urllib.error.HTTPError):post('approve',{'id':p['id']},False)
    saved=post('save',dict(p,title='Edited pin'));self.assertEqual(saved['status'],'draft')
-   scheduled=post('approve',{'id':p['id']});self.assertEqual(scheduled['status'],'scheduled')
+   with patch.object(s,'wp_request',return_value={'id':42,'source_url':'https://keepupcooking.com/uploads/test.webp'}) as upload:
+    scheduled=post('approve',{'id':p['id']});self.assertEqual(scheduled['status'],'scheduled')
+    upload.assert_called_once()
+   self.assertTrue(scheduled['media_url'])
    duplicate=s.create_pin(s.one('SELECT * FROM articles'));duplicate.update(image=p['image'],board_id=p['board_id'],scheduled_at=p['scheduled_at']);self.store(duplicate)
    with self.assertRaises(urllib.error.HTTPError):post('approve',{'id':duplicate['id']})
    reverted=post('save',dict(p,title='Edited again'));self.assertEqual(reverted['status'],'draft')

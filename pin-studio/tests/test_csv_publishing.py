@@ -50,8 +50,8 @@ class CsvPublishingTests(unittest.TestCase):
     def season(self,name='Christmas',start='2026-11-15',end='2026-12-25',annual=True):
         return s.save_season({'site':'KUC','name':name,'start_date':start,'end_date':end,'annual':annual})
 
-    def assign(self,tags=(),blacklisted=False):
-        return s.save_article_policy({'id':self.article['id'],'blacklisted':blacklisted,'season_ids':[t['id'] for t in tags]})
+    def assign(self,tags=(),limited=False,annual_limit=3):
+        return s.save_article_policy({'id':self.article['id'],'limited':limited,'annual_limit':annual_limit,'season_ids':[t['id'] for t in tags]})
 
     def test_csv_quotes_unicode_and_new_york_time(self):
         pin=self.pin();pin.update(title='Phở, "family style"',description='Line one\nLine two');self.store(pin)
@@ -74,13 +74,14 @@ class CsvPublishingTests(unittest.TestCase):
             row=next(csv.DictReader(io.StringIO(s.csv_text([pin]))))
             self.assertEqual(row['Publish date'],expected)
 
-    def test_blacklist_blocks_create_approve_and_export(self):
-        pin=self.pin();self.assign(blacklisted=True)
-        self.assertEqual(s.one('SELECT status FROM pins')['status'],'draft')
-        with self.assertRaisesRegex(ValueError,'blacklisted'):s.create_pin(self.article,workflow='csv')
-        with self.assertRaisesRegex(ValueError,'blacklisted'):s.validate_csv_pin(pin)
-        pin['status']='ready';self.store(pin)
-        with self.assertRaisesRegex(ValueError,'blacklisted'):s.create_csv_batch('KUC',[pin['id']])
+    def test_limited_keeps_two_approvals_and_blocks_another(self):
+        pins=[self.pin(index) for index in (1,2,3)];self.assign(limited=True,annual_limit=2)
+        self.assertEqual(len(s.rows("SELECT id FROM pins WHERE status='ready'")),2)
+        blocked=next(p for p in s.rows('SELECT * FROM pins') if p['status']=='draft')
+        with self.assertRaisesRegex(ValueError,'Limited'):s.validate_csv_pin(blocked)
+        self.assertEqual(s.create_pin(self.article,workflow='csv')['status'],'draft')
+        blocked['status']='ready';self.store(blocked)
+        with self.assertRaisesRegex(ValueError,'Limited'):s.create_csv_batch('KUC',[blocked['id']])
         self.assertFalse(s.rows('SELECT * FROM export_batches'))
 
     def test_season_boundaries_and_new_year(self):
@@ -123,10 +124,11 @@ class CsvPublishingTests(unittest.TestCase):
         self.assertEqual(s.one('SELECT status FROM pins WHERE id=?',(first['id'],))['status'],'draft')
         with self.assertRaises(ValueError):s.batch_csv(batch['id'])
 
-    def test_updated_blacklist_blocks_old_download(self):
-        pin=self.pin();batch=s.create_csv_batch('KUC',[pin['id']]);self.assign(blacklisted=True)
-        with self.assertRaisesRegex(ValueError,'blacklisted'):s.batch_csv(batch['id'])
-        self.assertEqual(s.one('SELECT status FROM pins')['status'],'exported')
+    def test_updated_limit_blocks_over_quota_unuploaded_batch(self):
+        pins=[self.pin(index) for index in (1,2,3)]
+        batch=s.create_csv_batch('KUC',[p['id'] for p in pins]);self.assign(limited=True,annual_limit=2)
+        with self.assertRaisesRegex(ValueError,'Limited'):s.batch_csv(batch['id'])
+        self.assertTrue(all(p['status']=='exported' for p in s.rows('SELECT * FROM pins')))
 
     def test_uploaded_batch_cannot_be_discarded(self):
         batch=s.create_csv_batch('KUC',[self.pin()['id']])
@@ -184,13 +186,15 @@ class CsvPublishingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'passed'):s.batch_csv(batch['id'])
         self.assertIn('passed',s.batch_state()[0]['blocked_reason'])
 
-    def test_publisher_rechecks_blacklist(self):
-        pin=self.pin();self.assign(blacklisted=True)
+    def test_publisher_rechecks_limit(self):
+        for index in (1,2):
+            history=self.pin(index,status='published');history['scheduled_at']='2026-01-01T10:00:00Z';self.store(history)
+        pin=self.pin(3,status='draft');self.assign(limited=True,annual_limit=2)
         pin.update(workflow='api',status='scheduled',board_id='123',scheduled_at='2026-01-01T10:00:00Z');self.store(pin)
         s.TOKENS['KUC']='not-used'
         with s.db() as c:c.execute("INSERT INTO settings VALUES('publishing','true')")
         with patch.object(s,'pinterest') as remote:s.publish_due();remote.assert_not_called()
-        self.assertEqual(s.one('SELECT status FROM pins')['status'],'draft')
+        self.assertEqual(s.one('SELECT status FROM pins WHERE id=?',(pin['id'],))['status'],'draft')
 
     def test_credentials_cannot_follow_redirects(self):
         with self.assertRaisesRegex(ValueError,'redirected'):
@@ -229,8 +233,8 @@ class CsvPublishingTests(unittest.TestCase):
             s.WP_CREDS['KUC']={'username':'owner','password':'never-return-this'}
             with opener.open(base+'/api/state') as response:raw_state=response.read().decode()
             self.assertNotIn('never-return-this',raw_state)
-            post('article-policy',{'id':self.article['id'],'blacklisted':True,'season_ids':[]})
-            with self.assertRaises(HTTPError):opener.open(base+batch['download_url'])
+            post('article-policy',{'id':self.article['id'],'limited':True,'annual_limit':2,'season_ids':[]})
+            with opener.open(base+batch['download_url']) as response:self.assertEqual(response.status,200)
         finally:server.shutdown();server.server_close();s.PORT=old_port
 
 if __name__=='__main__':unittest.main()

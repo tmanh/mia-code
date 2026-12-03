@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pins from ChatGPT Images"
+  short_description: "Match supplied Pin images to articles and save local drafts"
+  default_prompt: "Use $pinterest-pins-from-images to read the Pin images in the folder I provide, find their published articles, clean image metadata, and create local Pin Studio drafts."

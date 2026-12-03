@@ -29,17 +29,17 @@ No Pinterest developer app or Pinterest token is needed for this workflow. In Pi
 
 1. Select the website and import its articles.
 2. In **Seasons**, create named exact start/end date ranges. Choose whether each repeats every year. Yearly ranges can cross New Year (for example November 15 to January 5); specific-year ranges use the complete dates. Both endpoints are included.
-3. In **Articles → Season / blacklist**, assign tags or blacklist an article. No tags means year-round. Multiple tags allow any matching range. Blacklisting overrides all seasons. Rules persist through article re-imports.
+3. In **Articles → Season / limited**, assign season tags or mark a URL **Limited** (2 or 3 Pins per year). No tags means year-round. Multiple tags allow any matching range. Limited URLs must satisfy both their annual cap and any assigned seasons. Rules persist through article re-imports.
 4. Create a Pin, upload an image or generate a design, edit its title (100 characters), description (500 characters), article link and optional keywords. Enter the Pinterest **board name**, with `/section` if desired, rather than a board ID.
 5. Host the finished image: either use an existing direct public image URL, or connect WordPress and click **Upload image to WordPress**. Using a URL downloads a local preview; merely typing a URL does not replace the image until you click **Use this URL**. Replacing or generating an image clears its hosted URL so an old design is never exported accidentally.
-6. Choose a future publish time and **Approve for CSV**. Times are stored in UTC; seasonal eligibility uses America/New_York (Eastern Time), including automatic EST/EDT changes. An out-of-season Pin cannot be approved.
+6. Choose a future publish time and **Approve**. Times are stored in UTC; seasonal eligibility uses America/New_York (Eastern Time), including automatic EST/EDT changes. An out-of-season Pin cannot be approved.
 7. In **Bulk upload**, select approved Pins and create a batch of **1–200 Pins**. The app checks article rules again and blocks duplicate images. The batch is a snapshot: its Pins are locked so the file cannot drift from the queue.
 8. Download the batch CSV and upload it in Pinterest before its earliest scheduled time. Pinterest reads the public images and handles the schedule. Pin Studio does not submit the CSV itself or publish these Pins via its old API scheduler.
 9. After Pinterest accepts the file, click **I uploaded this**. This is your own confirmation, not a result read from Pinterest. Do not upload the same batch twice. Use **Discard (not uploaded)** only if the file was never uploaded; it returns its Pins to draft so you can edit them. A batch that has passed a scheduled time is blocked until discarded/rescheduled.
 
 CSV columns: `Title`, `Media URL`, `Pinterest board`, `Thumbnail` (blank for images), `Description`, `Link`, `Publish date` (New York wall-clock time), `Keywords`. Alt text remains in the local library because Pinterest does not document an alt-text CSV field. The old **Back up library as CSV** export is a backup, not a Pinterest upload file.
 
-Changing a blacklist or season removes approval from affected ready/scheduled Pins and can block another download of an old batch. It cannot change a CSV already on your computer or a schedule already uploaded to Pinterest. Cancel or edit those Pins in Pinterest yourself.
+Changing an annual limit or season removes approval from affected ready/scheduled Pins and can block another download of an old batch. It cannot change a CSV already on your computer or a schedule already uploaded to Pinterest. Cancel or edit those Pins in Pinterest yourself.
 
 Images are not deleted automatically after 2–3 days. Keep their public URLs available through the publication dates; Pinterest does not document a guaranteed safe deletion window for CSV imports.
 
@@ -51,14 +51,38 @@ Exported, uploaded and published records retain their status and immutable CSV h
 
 You can ask the assistant in this Codex workspace to prepare batches directly in the running local app as drafts: identify the website/articles, image source, intended boards and date range. Review the drafts before approving/exporting. Pin Studio does not currently have an in-app Codex generation button; it would need a separate local Codex integration.
 
+In **Bulk upload**, **Download latest CSV** sits beside **Create CSV batch** and downloads the newest batch for the selected website. It is unavailable when that batch is discarded or blocked. **Your CSV batches** lists 10 batches per page, newest first, with numbered pages and Previous/Next controls. Creating a batch returns the history to page 1.
+
+## Limited URLs
+
+In **Articles → Season / limited**, enable **Limited** and choose 2 or 3 Pins per year. The cap resets at January 1 midnight in America/New_York. It applies to the canonical destination URL within the selected website/account, including URL variants with trailing slashes or tracking parameters. Season tags continue to apply separately.
+
+Approved, API-scheduled, exported, uploaded, published, publishing and uncertain records reserve a place in their planned publication year. Removed publication history still counts. Drafts, failed and missed Pins do not reserve places; returning approval to draft or discarding a CSV confirmed never uploaded releases its reservations. Approval checks the cap before uploading an image, and export and API publishing recheck it. New drafts can still be prepared when the current year is full.
+
+Lowering a cap keeps locked publication history and the earliest eligible approvals, returning excess approved Pins to draft. Uploaded CSV history is preserved. The app cannot retract posts already sent to Pinterest. Older Blacklist settings migrate to **Limited, 3 Pins per year**; the old permanent block is retired.
+
+## Template colors and article photos
+
+Open a Pin and use **Template colors & photos**. Choose Forest green, Berry pink, Midnight blue, Terracotta, Warm gold or Plum, or set custom text/accent and background colors. Choose **Photo above title** or **Two photos with title in the middle**. The gallery retrieves the featured photo and photos inside the linked blog article; **Refresh photos** reloads them. For two-photo layouts, select the top or bottom slot before choosing its photo.
+
+The **Large photo · title below**, **Large photo · title above**, and **Two photos · title between** layouts devote 72.1% of the full canvas to photographs, excluding frames, margins and branding. They are the defaults for new requests under the user’s minimum 70% photo rule. The older **Editorial · photo first** and **Editorial · title first** use a large serif display headline, an italic small heading, a subtitle/caption and a framed article photo. These layouts keep the same color/photo controls and movable heading group.
+
+Click **Create template** or **Apply changes** to rebuild the local design. The app remembers colors, layout and original source photos, so later color changes do not use the finished Pin as a source image. Copy, destination, board and publish time are preserved. Applying changes returns the Pin to draft. Existing finished artwork is kept until you explicitly apply a template. Remove an app-owned public upload before changing its design; exported, uploaded and published Pins remain locked.
+
+### Move the template title
+
+For a Pin made with the template tools, click **Move title** below its preview. Drag the outlined title, use arrow keys (Shift for larger steps), or enter horizontal/vertical percentages. **Center title** returns it to the center of the text area. The title stays inside the image. New templates center the title between the photos or inside the lower text area.
+
+**Save draft**, **Apply changes** and **Approve** render the selected position into the finished JPEG/WebP and remember it when you reopen the Pin. The movable preview uses a clean background and transparent text layer; it does not change the Pin until you save or apply. Uploaded/exported Pins and app-owned hosted designs keep their existing editing protections.
+
 ## WordPress image hosting
 
-Draft artwork stays on your Mac. Saving, creating templates, connecting WordPress, and approving a Pin never upload images. The editor labels each design **Local only** or **Uploaded**, preserves the finished WebP, and offers **Download WebP**.
+Draft artwork stays on your Mac. Saving, creating templates and connecting WordPress keep images local. Clicking **Approve** uploads an unhosted design to WordPress, then marks the Pin **Approved** after the upload and validation succeed. Failed uploads leave the Pin unapproved. Existing public URLs are reused. You can keep clicking **Approve** on other cards while an upload runs, or check several cards and choose **Approve selected** (up to 200). The saved approval queue uploads one image at a time and shows **Queued**, **Uploading…**, then **Approved** per Pin. Refreshing the page preserves the queue. Cancel a waiting approval to edit that Pin; a running upload must finish first. One failure does not stop the remaining Pins, and errors appear on the affected cards under **Needs attention**. Failed requests require an explicit retry. If an upload result is unknown after a timeout or app restart, check WordPress and use the uploaded image’s public URL in the editor before retrying. The editor labels each design **Local only** or **Uploaded**, preserves the finished WebP, and offers **Download WebP**.
 
 1. Click **Connect WordPress** in the Pin editor or Connections.
 2. Click **Connect with WordPress**, sign in to your site if needed, and approve the application named Pin Studio. WordPress returns to a one-time loopback callback on this Mac; Pin Studio verifies the selected site and completes the connection automatically. You do not need to copy a password. If popups are blocked, click **Continue to WordPress**. Connection attempts expire after ten minutes and can be cancelled. The alternative **Connect manually with an application password** accepts a generated application password, not your usual WordPress login password.
 3. Leave **Remember securely in macOS Keychain** checked to reconnect across restarts. Without it, the connection lasts for this server session. Credentials are never stored in SQLite or returned by `/api/state`. **Disconnect & forget connection** removes the saved Keychain item. WordPress lets you revoke the application password from your profile.
-4. Review the design, then click **Upload image to WordPress**. Only this action sends its WebP to the public Media Library. The upload includes the Pin title and alt text. Repeat clicks reuse the existing upload.
+4. Review the design, then click **Upload image to WordPress**. Alternatively, click **Approve** on the card or in the editor to upload and approve in one step. Both actions send the WebP to the public Media Library when it is not already hosted. The upload includes the Pin title and alt text. Repeat clicks reuse the existing upload.
 5. If you change your mind, **Remove public upload** deletes an image uploaded by Pin Studio and keeps the local artwork. Images referenced by exported, uploaded, scheduled or published Pins cannot be removed here. Removing a Pin from the library alone keeps its public media; manage that upload in the editor first.
 
 You can also use an existing public image URL and click **Use this URL**. Images hosted outside Pin Studio do not have a removal button. Remove an app-owned public upload before replacing its artwork; the app blocks replacement until that upload is removed. Replacing artwork linked to an externally hosted URL clears the URL without deleting the external file. Keep public image URLs available through publication.
@@ -107,7 +131,7 @@ The app calls Pinterest v5 `GET /boards` and `POST /pins`, uploading images as J
 
 ## Current scope
 
-This version includes multi-site article import, local template rendering, public-image linking, optional WordPress media uploads, editable metadata, exact seasonal date ranges, per-article blacklists, approval, persistent queue, tracked Pinterest CSV batches of up to 200 Pins, and the earlier direct-API publishing integration. It does not yet include AI image/copy generation, folder auto-matching, OAuth sign-in/token refresh, analytics, or a macOS background service. It does not import or alter BlogToPin's queue.
+This version includes multi-site article import, local template rendering, public-image linking, optional WordPress media uploads, editable metadata, exact seasonal date ranges, per-article annual URL limits, approval, persistent queue, tracked Pinterest CSV batches of up to 200 Pins, and the earlier direct-API publishing integration. It does not yet include AI image/copy generation, folder auto-matching, OAuth sign-in/token refresh, analytics, or a macOS background service. It does not import or alter BlogToPin's queue.
 
 ## Tests
 

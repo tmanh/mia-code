@@ -6,4 +6,6 @@ image-comparison
 *.jpg
 *.png
 
+tmp
 outputs
+*.webp

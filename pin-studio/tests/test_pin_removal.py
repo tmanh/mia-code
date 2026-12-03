@@ -77,11 +77,14 @@ class PinRemovalTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Restore'):s.use_public_image(pin['id'],'https://keepupcooking.com/other.jpg')
             remote.assert_not_called()
 
-    def test_restore_does_not_bypass_blacklist(self):
+    def test_restore_does_not_bypass_annual_limit(self):
         pin=self.pin('ready');s.remove_pin(pin['id'])
-        s.save_article_policy({'id':self.article['id'],'blacklisted':True,'season_ids':[]})
-        s.restore_pin(pin['id']);self.assertEqual(s.pin_state()[0]['status'],'draft')
-        self.assertIn('blacklisted',s.pin_state()[0]['csv_error'])
+        self.pin('uploaded');self.pin('uploaded')
+        s.save_article_policy({'id':self.article['id'],'limited':True,'annual_limit':2,'season_ids':[]})
+        s.restore_pin(pin['id'])
+        restored=next(p for p in s.pin_state() if p['id']==pin['id'])
+        self.assertEqual(restored['status'],'draft')
+        self.assertIn('Limited',restored['csv_error'])
 
     def test_http_remove_restore_and_csrf(self):
         pin=self.pin();server=ThreadingHTTPServer(('127.0.0.1',0),s.Handler)
