@@ -29,19 +29,19 @@ No Pinterest developer app or Pinterest token is needed for this workflow. In Pi
 
 1. Select the website and import its articles.
 2. In **Seasons**, create named exact start/end date ranges. Choose whether each repeats every year. Yearly ranges can cross New Year (for example November 15 to January 5); specific-year ranges use the complete dates. Both endpoints are included.
-3. In **Articles → Season / limited**, assign season tags or mark a URL **Limited** (2 or 3 Pins per year). No tags means year-round. Multiple tags allow any matching range. Limited URLs must satisfy both their annual cap and any assigned seasons. Rules persist through article re-imports.
+3. In **Articles → Season / limited**, assign season tags or mark a URL **Limited** (2 or 3 Pins per year). No tags means year-round. Multiple tags allow any matching range. Automatic approvals must satisfy both the URL’s annual cap and any assigned seasons. Manual approval can override these rules for a reviewed Pin. Rules persist through article re-imports.
 4. Create a Pin, upload an image or generate a design, edit its title (100 characters), description (500 characters), article link and optional keywords. Enter the Pinterest **board name**, with `/section` if desired, rather than a board ID.
 5. Host the finished image: either use an existing direct public image URL, or connect WordPress and click **Upload image to WordPress**. Using a URL downloads a local preview; merely typing a URL does not replace the image until you click **Use this URL**. Replacing or generating an image clears its hosted URL so an old design is never exported accidentally.
-6. Choose a future publish time and **Approve**. Times are stored in UTC; seasonal eligibility uses America/New_York (Eastern Time), including automatic EST/EDT changes. An out-of-season Pin cannot be approved.
-7. In **Bulk upload**, select approved Pins and create a batch of **1–200 Pins**. The app checks article rules again and blocks duplicate images. The batch is a snapshot: its Pins are locked so the file cannot drift from the queue.
+6. Choose a future publish time and **Approve**. Times are stored in UTC; seasonal eligibility uses America/New_York (Eastern Time), including automatic EST/EDT changes. Clicking **Approve** or **Approve selected** is a manual override of season and annual-limit conflicts, with no extra confirmation. The exception is saved only after the image upload and required-field checks succeed.
+7. In **Bulk upload**, select approved Pins and create a batch of **1–200 Pins**. The app respects saved manual overrides when checking article rules and continues to block duplicate images. The batch is a snapshot: its Pins are locked so the file cannot drift from the queue.
 8. Download the batch CSV and upload it in Pinterest before its earliest scheduled time. Pinterest reads the public images and handles the schedule. Pin Studio does not submit the CSV itself or publish these Pins via its old API scheduler.
 9. After Pinterest accepts the file, click **I uploaded this**. This is your own confirmation, not a result read from Pinterest. Do not upload the same batch twice. Use **Discard (not uploaded)** only if the file was never uploaded; it returns its Pins to draft so you can edit them. A batch that has passed a scheduled time is blocked until discarded/rescheduled.
 
 CSV columns: `Title`, `Media URL`, `Pinterest board`, `Thumbnail` (blank for images), `Description`, `Link`, `Publish date` (New York wall-clock time), `Keywords`. Alt text remains in the local library because Pinterest does not document an alt-text CSV field. The old **Back up library as CSV** export is a backup, not a Pinterest upload file.
 
-Changing an annual limit or season removes approval from affected ready/scheduled Pins and can block another download of an old batch. It cannot change a CSV already on your computer or a schedule already uploaded to Pinterest. Cancel or edit those Pins in Pinterest yourself.
+Changing an annual limit or season rechecks automatic ready/scheduled Pins and can block another download of their old batches. Manually approved Pins retain their exceptions through policy edits, app restarts, CSV creation/download and direct-API publishing. Editing a Pin, replacing its artwork, returning it to draft or discarding its unuploaded batch clears the exception; click Approve again to approve the revised version. It cannot change a CSV already on your computer or a schedule already uploaded to Pinterest. Cancel or edit those Pins in Pinterest yourself.
 
-Images are not deleted automatically after 2–3 days. Keep their public URLs available through the publication dates; Pinterest does not document a guaranteed safe deletion window for CSV imports.
+Images are not deleted automatically after 2–3 days. Keep their public URLs available through publication. Use the manual **Clean up WordPress** review after confirming the Pins have published.
 
 ## Removing Pins
 
@@ -57,9 +57,9 @@ In **Bulk upload**, **Download latest CSV** sits beside **Create CSV batch** and
 
 In **Articles → Season / limited**, enable **Limited** and choose 2 or 3 Pins per year. The cap resets at January 1 midnight in America/New_York. It applies to the canonical destination URL within the selected website/account, including URL variants with trailing slashes or tracking parameters. Season tags continue to apply separately.
 
-Approved, API-scheduled, exported, uploaded, published, publishing and uncertain records reserve a place in their planned publication year. Removed publication history still counts. Drafts, failed and missed Pins do not reserve places; returning approval to draft or discarding a CSV confirmed never uploaded releases its reservations. Approval checks the cap before uploading an image, and export and API publishing recheck it. New drafts can still be prepared when the current year is full.
+Approved, API-scheduled, exported, uploaded, published, publishing and uncertain records reserve a place in their planned publication year. Removed publication history still counts. Drafts, failed and missed Pins do not reserve places; returning approval to draft or discarding a CSV confirmed never uploaded releases its reservations. Automatic approval checks the cap before uploading an image, and export and API publishing recheck it unless this Pin carries a saved manual approval. New drafts can still be prepared when the current year is full.
 
-Lowering a cap keeps locked publication history and the earliest eligible approvals, returning excess approved Pins to draft. Uploaded CSV history is preserved. The app cannot retract posts already sent to Pinterest. Older Blacklist settings migrate to **Limited, 3 Pins per year**; the old permanent block is retired.
+Lowering a cap keeps locked publication history, manual approvals and the earliest eligible automatic approvals, returning excess automatic approvals to draft. Uploaded CSV history is preserved. The app cannot retract posts already sent to Pinterest. Older Blacklist settings migrate to **Limited, 3 Pins per year**; the old permanent block is retired.
 
 ## Template colors and article photos
 
@@ -86,6 +86,14 @@ Draft artwork stays on your Mac. Saving, creating templates and connecting WordP
 5. If you change your mind, **Remove public upload** deletes an image uploaded by Pin Studio and keeps the local artwork. Images referenced by exported, uploaded, scheduled or published Pins cannot be removed here. Removing a Pin from the library alone keeps its public media; manage that upload in the editor first.
 
 You can also use an existing public image URL and click **Use this URL**. Images hosted outside Pin Studio do not have a removal button. Remove an app-owned public upload before replacing its artwork; the app blocks replacement until that upload is removed. Replacing artwork linked to an externally hosted URL clears the URL without deleting the external file. Keep public image URLs available through publication.
+
+### Clean up published Pin uploads
+
+The **Clean up WordPress** button in the header opens a review for the selected website. It lists only WordPress attachments recorded as Pin Studio uploads, with local artwork still available, after every referencing Pin’s publish time has passed. Direct-API Pins must have status Published. CSV Pins must belong to a batch marked uploaded; check their publication on Pinterest and tick the confirmation before removing their images. Drafts, future Pins, uncertain outcomes, unfinished CSVs and images with active approval jobs are excluded, including shared images and Removed history.
+
+Select up to 200 images and click **Permanently remove … images from WordPress**. A saved background queue checks the attachment ID, original source URL, Pin Studio filename and unattached WordPress post field again before deleting it. A waiting cleanup can be cancelled; a running deletion must finish. Local JPEGs/WebPs, Pin statuses, publish times, manual approvals and CSV history stay saved. Cleaned Pins show a note in the library. Old batches whose images have been removed cannot be downloaded for reuse.
+
+Errors leave local records and URLs intact and do not stop the remaining jobs. The app does not repeat an interrupted deletion automatically. On an explicit retry, it first checks WordPress; an attachment already confirmed missing is reconciled locally without issuing another DELETE. Only WordPress’s [explicit missing-post response](https://developer.wordpress.org/reference/classes/wp_rest_posts_controller/get_post/) is accepted for that recovery. No cleanup is started merely by opening the dialog or installing the update.
 
 ## Existing direct-API Pins
 

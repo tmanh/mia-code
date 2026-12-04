@@ -130,7 +130,10 @@ class ApprovalQueueTests(unittest.TestCase):
         from http.server import ThreadingHTTPServer
         from urllib.request import build_opener, ProxyHandler, Request
         from urllib.error import HTTPError
-        p=self.pin();httpd=ThreadingHTTPServer(('127.0.0.1',0),s.Handler)
+        p=self.pin()
+        tag=s.save_season({'site':'KUC','name':'Summer','start_date':'2026-06-01','end_date':'2026-08-31','annual':True})
+        s.save_article_policy({'id':self.article['id'],'limited':False,'annual_limit':3,'season_ids':[tag['id']]})
+        httpd=ThreadingHTTPServer(('127.0.0.1',0),s.Handler)
         old_port=s.PORT;s.PORT=httpd.server_port
         thread=threading.Thread(target=httpd.serve_forever,daemon=True);thread.start()
         opener=build_opener(ProxyHandler({}));base='http://127.0.0.1:'+str(s.PORT)
@@ -146,12 +149,86 @@ class ApprovalQueueTests(unittest.TestCase):
             with self.assertRaises(HTTPError):post('save',{'id':p['id'],'title':'Unreviewed'})
             with post('approval-cancel',{'id':p['id']}) as response:self.assertEqual(json.load(response)['jobs'][0]['status'],'cancelled')
             self.assertEqual(s.one('SELECT title FROM pins')['title'],p['title'])
+            with patch.object(s,'wp_request',side_effect=self.remote):
+                with post('approve',{'id':p['id']}) as response:approved=json.load(response)
+            self.assertEqual(approved['status'],'ready');self.assertTrue(approved['manual_approved_at'])
+            with post('save',{'id':p['id'],'title':'Reviewed next version'}) as response:changed=json.load(response)
+            self.assertEqual(changed['status'],'draft');self.assertFalse(changed['manual_approved_at'])
         finally:
             httpd.shutdown();httpd.server_close();thread.join();s.PORT=old_port
 
-    def test_worker_rechecks_annual_cap_and_image_duplicates(self):
+    def test_manual_queue_overrides_season_and_cap_through_csv_export(self):
+        tag=s.save_season({'site':'KUC','name':'Summer','start_date':'2026-06-01','end_date':'2026-08-31','annual':True})
+        s.save_article_policy({'id':self.article['id'],'limited':True,'annual_limit':2,'season_ids':[tag['id']]})
+        pins=[self.pin() for _ in range(3)]
+        result=s.queue_approvals([p['id'] for p in pins])
+        self.assertEqual(len(result['accepted']),3);self.assertFalse(result['failures'])
+        uploads=iter(range(3))
+        def upload(*args,**kwargs):
+            n=next(uploads);return {'id':n+10,'source_url':f'https://keepupcooking.com/uploads/manual-{n}.webp'}
+        with patch.object(s,'wp_request',side_effect=upload):
+            while s.process_next_approval():pass
+        for pin in s.pin_state():
+            self.assertEqual(pin['status'],'ready');self.assertTrue(pin['manual_approved_at'])
+            self.assertEqual(pin['rule_error'],'');self.assertEqual(pin['csv_error'],'');self.assertIn('Outside',pin['policy_warning'])
+        batch=s.create_csv_batch('KUC',[p['id'] for p in pins])
+        s.save_season(dict(tag,site='KUC',start_date='2026-02-01',end_date='2026-02-28',annual=True))
+        self.assertEqual(s.batch_csv(batch['id'])[0]['status'],'prepared')
+        s.init();self.assertEqual(s.batch_csv(batch['id'])[0]['status'],'prepared')
+        automatic=self.pin()
+        with self.assertRaisesRegex(ValueError,'Outside'):s.validate_csv_pin(automatic,require_media=False)
+        s.change_batch_status({'id':batch['id'],'status':'void','not_uploaded':True})
+        self.assertTrue(all(not p['manual_approved_at'] for p in s.rows('SELECT * FROM pins')))
+
+    def test_manual_approval_also_overrides_annual_cap_without_season_conflict(self):
         s.save_article_policy({'id':self.article['id'],'limited':True,'annual_limit':2,'season_ids':[]})
-        pins=[self.pin() for _ in range(3)];s.queue_approvals([p['id'] for p in pins])
+        pins=[self.pin() for _ in range(3)]
+        for p in pins:
+            p['media_url']='https://keepupcooking.com/uploads/'+p['id']+'.webp';self.store(p)
+            approved=s.approve_pin(p['id'],manual=True)
+            self.assertTrue(approved['manual_approved_at']);self.assertEqual(approved['status'],'ready')
+        self.assertIn('Limited',s.article_rule_error(self.article['id'],pins[-1]['scheduled_at'],pin_id=pins[-1]['id']))
+        batch=s.create_csv_batch('KUC',[p['id'] for p in pins]);self.assertEqual(batch['count'],3)
+        s.save_article_policy({'id':self.article['id'],'limited':True,'annual_limit':2,'season_ids':[]})
+        self.assertEqual(s.batch_csv(batch['id'])[0]['status'],'prepared')
+
+    def test_manual_override_is_only_recorded_after_success_and_required_fields_still_apply(self):
+        invalid=self.pin(title='');valid=self.pin()
+        self.assertFalse(s.queue_approvals([invalid['id']])['accepted'])
+        s.queue_approvals([valid['id']])
+        with patch.object(s,'wp_request',side_effect=ValueError('Rejected')):s.process_next_approval()
+        self.assertFalse(s.one('SELECT manual_approved_at FROM pins WHERE id=?',(valid['id'],))['manual_approved_at'])
+        expired=self.pin();expired['scheduled_at']='2020-01-01T18:00:00Z';self.store(expired)
+        self.assertFalse(s.queue_approvals([expired['id']])['accepted'])
+        with self.assertRaisesRegex(ValueError,'title'):s.approve_pin(invalid['id'],manual=True)
+
+    def test_manual_approval_survives_policy_edits_but_not_artwork_changes(self):
+        p=self.pin();p['media_url']='https://keepupcooking.com/uploads/existing.webp';self.store(p)
+        approved=s.approve_pin(p['id'],manual=True)
+        tag=s.save_season({'site':'KUC','name':'Summer','start_date':'2026-06-01','end_date':'2026-08-31','annual':True})
+        s.save_article_policy({'id':self.article['id'],'limited':False,'annual_limit':3,'season_ids':[tag['id']]})
+        saved=s.one('SELECT * FROM pins WHERE id=?',(p['id'],));self.assertEqual(saved['status'],'ready');self.assertTrue(saved['manual_approved_at'])
+        s.attach_local_image(saved,(s.ASSETS/p['image_webp']).read_bytes());self.store(saved)
+        self.assertFalse(saved['manual_approved_at'])
+        with self.assertRaisesRegex(ValueError,'Outside'):s.validate_csv_pin(saved,require_media=False)
+
+    def test_direct_api_scheduler_respects_the_saved_manual_approval(self):
+        from datetime import datetime,timezone
+        tag=s.save_season({'site':'KUC','name':'Summer','start_date':'2026-06-01','end_date':'2026-08-31','annual':True})
+        s.save_article_policy({'id':self.article['id'],'limited':False,'annual_limit':3,'season_ids':[tag['id']]})
+        p=self.pin();p.update(workflow='api',board_id='board',media_url='https://keepupcooking.com/uploads/api.webp');self.store(p)
+        self.assertEqual(s.approve_pin(p['id'],manual=True)['status'],'scheduled')
+        with s.db() as c:c.execute("INSERT INTO settings VALUES('publishing','true')")
+        class DueTime(datetime):
+            @classmethod
+            def now(cls,tz=None):return datetime(2035,12,2,18,0,5,tzinfo=timezone.utc)
+        with patch.object(s,'datetime',DueTime),patch.object(s,'token',return_value='mock-token'),patch.object(s,'pinterest',return_value={'id':'published-test'}) as remote:
+            s.publish_due();remote.assert_called_once()
+        self.assertEqual(s.one('SELECT status FROM pins')['status'],'published')
+
+    def test_automatic_worker_rechecks_annual_cap_and_image_duplicates(self):
+        s.save_article_policy({'id':self.article['id'],'limited':True,'annual_limit':2,'season_ids':[]})
+        pins=[self.pin() for _ in range(3)];s.queue_approvals([p['id'] for p in pins],manual=False)
         with patch.object(s,'wp_request',side_effect=self.remote) as remote:
             while s.process_next_approval():pass
             self.assertEqual(remote.call_count,2)

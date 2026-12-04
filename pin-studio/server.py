@@ -18,7 +18,7 @@ DATA=Path(os.environ.get('PIN_STUDIO_DATA',str(ROOT/'data')));DATA.mkdir(parents
 ASSETS=DATA/'images';ASSETS.mkdir(exist_ok=True)
 DB=DATA/'studio.sqlite3';CSRF=secrets.token_urlsafe(32);TOKENS={};WP_CREDS={};WP_CONNECTION_ERRORS={};LOCK=threading.Lock()
 WP_AUTH_FLOWS={}
-APPROVAL_WAKE=threading.Event();APPROVAL_CONTEXT=threading.local()
+APPROVAL_WAKE=threading.Event();APPROVAL_CONTEXT=threading.local();CLEANUP_WAKE=threading.Event()
 PORT=int(os.environ.get('PORT','8765'));BASE=f'http://localhost:{PORT}'
 SCHEDULE_ZONE='America/New_York'
 def db():
@@ -35,8 +35,10 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
    c.execute('INSERT OR IGNORE INTO sites VALUES(?,?,?,?)',(key,name,url,key))
   init_bulk(c)
   c.execute("CREATE TABLE IF NOT EXISTS approval_jobs(pin_id TEXT PRIMARY KEY,status TEXT NOT NULL,queued_at TEXT NOT NULL,started_at TEXT DEFAULT '',finished_at TEXT DEFAULT '',error TEXT DEFAULT '',snapshot TEXT NOT NULL)")
+  if 'manual' not in {r[1] for r in c.execute('PRAGMA table_info(approval_jobs)')}:c.execute('ALTER TABLE approval_jobs ADD COLUMN manual INTEGER NOT NULL DEFAULT 1')
   c.execute("UPDATE approval_jobs SET status='approved' WHERE status='uploading' AND pin_id IN (SELECT id FROM pins WHERE status IN ('ready','scheduled'))")
   c.execute("UPDATE approval_jobs SET status='uncertain',error='App stopped during approval. Check the WordPress Media Library and use its public image URL before retrying.',finished_at=? WHERE status='uploading'",(datetime.now(timezone.utc).isoformat(),))
+  init_media_cleanup(c)
   changed=c.execute('UPDATE pins SET schedule_timezone=? WHERE schedule_timezone!=?',(SCHEDULE_ZONE,SCHEDULE_ZONE)).rowcount
   if changed:
    for site in c.execute('SELECT id FROM sites').fetchall():invalidate_approvals(c,site['id'])
@@ -159,7 +161,7 @@ def image_webp_save(raw):
 
 def attach_local_image(pin,raw,template_settings=''):
  webp=image_webp_save(raw)
- pin.update(image=image_save(raw),image_webp=webp,media_url='',status='draft',template_settings=template_settings)
+ pin.update(image=image_save(raw),image_webp=webp,media_url='',status='draft',template_settings=template_settings,manual_approved_at='')
 
 def make_template(a,text,style):
  if not a['image_url']:raise ValueError('Article has no featured image. Upload a photo first.')
@@ -246,10 +248,10 @@ def parse_new_york_time(value,previous=''):
  # A newly entered repeated fall-back time uses its first (daylight) occurrence.
  return instant.isoformat()
 
-def validate_pin(p):
+def validate_pin(p,check_rules=True):
  for field,limit in [('title',100),('description',800),('alt_text',500)]:
   if len(p[field])>limit:raise ValueError(f'{field} exceeds {limit} characters')
- rule_error=article_rule_error(p['article_id'],p.get('scheduled_at'),p.get('schedule_timezone','America/New_York'),p['id'],p['link'])
+ rule_error=pin_rule_error(p) if check_rules else ''
  if rule_error:raise ValueError(rule_error)
  if not p['title'].strip() or not p['board_id'].strip():raise ValueError('A title and Pinterest board are required')
  public_url(p['link'])
@@ -267,7 +269,7 @@ def publish_due():
  with LOCK:
   if not rows("SELECT * FROM settings WHERE key='publishing' AND value='true'"):return
   for p in rows("SELECT * FROM pins WHERE status='scheduled' AND removed_at='' ORDER BY scheduled_at"):
-   rule_error=article_rule_error(p['article_id'],p['scheduled_at'],p.get('schedule_timezone','America/New_York'),p['id'],p['link'])
+   rule_error=pin_rule_error(p)
    if rule_error:
     with db() as c:c.execute("UPDATE pins SET status='draft',error=? WHERE id=?",(rule_error,p['id']))
     continue
@@ -318,7 +320,7 @@ def init_bulk(c):
   c.execute('UPDATE article_policies SET limited=blacklisted,blacklisted=0')
  columns={r[1] for r in c.execute('PRAGMA table_info(pins)')}
  for name,default in [('workflow','api'),('board_name',''),('media_url',''),('keywords',''),
-                      ('schedule_timezone','America/New_York'),('exported_batch',''),('removed_at',''),('image_webp',''),('template_settings','')]:
+                      ('schedule_timezone','America/New_York'),('exported_batch',''),('removed_at',''),('image_webp',''),('template_settings',''),('manual_approved_at',''),('wp_cleaned_at','')]:
   if name not in columns:c.execute(f"ALTER TABLE pins ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
 
 def article_state():
@@ -398,10 +400,15 @@ def article_rule_error(article_id,scheduled_at=None,zone='America/New_York',pin_
   return annual_limit_error(pin,connection)
  return ''
 
+def pin_rule_error(pin,include_annual=True,connection=None):
+ # A human approval applies to this reviewed Pin, not to the article globally.
+ if pin.get('manual_approved_at'):return ''
+ return article_rule_error(pin['article_id'],pin.get('scheduled_at'),pin.get('schedule_timezone',SCHEDULE_ZONE),pin['id'],pin['link'],include_annual=include_annual,connection=connection)
+
 def invalidate_approvals(c,site_id):
  pins=c.execute("SELECT p.* FROM pins p WHERE p.site_id=? AND p.status IN ('ready','scheduled') ORDER BY scheduled_at,created_at,id",(site_id,)).fetchall()
  for pin in pins:
-  error=article_rule_error(pin['article_id'],pin['scheduled_at'],pin['schedule_timezone'],pin['id'],pin['link'],connection=c)
+  error=pin_rule_error(dict(pin),connection=c)
   if error:c.execute("UPDATE pins SET status='draft',error=? WHERE id=?",(error,pin['id']))
 
 def save_article_policy(data):
@@ -455,7 +462,7 @@ def public_media_url(url):
  if p.fragment:raise ValueError('Use a direct image URL without a fragment')
  return url
 
-def validate_csv_pin(pin,require_media=True):
+def validate_csv_pin(pin,require_media=True,check_rules=True):
  if pin.get('workflow')!='csv':raise ValueError('This pin uses the direct API workflow')
  for key,limit in [('title',100),('description',500),('alt_text',500)]:
   if len(pin.get(key,''))>limit:raise ValueError(f'{key.replace("_"," ")} exceeds {limit} characters')
@@ -467,7 +474,7 @@ def validate_csv_pin(pin,require_media=True):
  if not pin.get('image') or not (ASSETS/pin['image']).is_file():raise ValueError('Add the finished image')
  if not pin['scheduled_at'] or parse_date(pin['scheduled_at'])<=datetime.now(timezone.utc):raise ValueError('Choose a future publish date and time')
  ZoneInfo(pin.get('schedule_timezone','America/New_York'))
- error=article_rule_error(pin['article_id'],pin['scheduled_at'],pin.get('schedule_timezone','America/New_York'),pin['id'],pin['link'])
+ error=pin_rule_error(pin) if check_rules else ''
  if error:raise ValueError(error)
 
 def pin_state():
@@ -475,7 +482,8 @@ def pin_state():
  owned={(x['site_id'],x['media_url']) for x in rows("SELECT site_id,media_url FROM hosted_images WHERE wp_media_id!=''")}
  for pin in pins:
   pin['wp_upload_owned']=bool(pin['media_url']) and (pin['site_id'],pin['media_url']) in owned
-  pin['rule_error']=article_rule_error(pin['article_id'],pin['scheduled_at'],pin.get('schedule_timezone','America/New_York'),pin['id'],pin['link'])
+  pin['policy_warning']=article_rule_error(pin['article_id'],pin['scheduled_at'],pin.get('schedule_timezone',SCHEDULE_ZONE),pin['id'],pin['link'])
+  pin['rule_error']='' if pin.get('manual_approved_at') else pin['policy_warning']
   pin['csv_error']=''
   if pin.get('workflow')=='csv' and pin['status'] in ('draft','ready'):
    try:validate_csv_pin(pin)
@@ -527,7 +535,8 @@ def batch_download_checks(batch):
  if batch['status']=='void':raise ValueError('This batch was discarded. Create a new batch instead.')
  for pid in batch['pin_ids'] if isinstance(batch['pin_ids'],list) else json.loads(batch['pin_ids']):
   pin=one('SELECT * FROM pins WHERE id=?',(pid,))
-  error=article_rule_error(pin['article_id'],pin['scheduled_at'],pin['schedule_timezone'],pin['id'],pin['link'],include_annual=batch['status']!='uploaded')
+  if pin.get('wp_cleaned_at'):raise ValueError('WordPress images from this batch were cleaned up after publication. This CSV is retained as history and cannot be reused.')
+  error=pin_rule_error(pin,include_annual=batch['status']!='uploaded')
   if error:raise ValueError('Batch blocked by updated article rules: '+error)
   if batch['status']=='prepared' and parse_date(pin['scheduled_at'])<=datetime.now(timezone.utc):
    raise ValueError('A scheduled time has passed. Discard this unuploaded batch and reschedule its Pins.')
@@ -550,7 +559,7 @@ def change_batch_status(data):
    if batch['status']!='prepared' or data.get('not_uploaded') is not True:raise ValueError('Only discard a batch you have not uploaded to Pinterest')
    with db() as c:
     c.execute("UPDATE export_batches SET status='void' WHERE id=?",(batch['id'],))
-    c.execute("UPDATE pins SET status='draft',exported_batch='' WHERE exported_batch=?",(batch['id'],))
+    c.execute("UPDATE pins SET status='draft',manual_approved_at='',exported_batch='' WHERE exported_batch=?",(batch['id'],))
   else:raise ValueError('Choose a valid batch action')
  return {'ok':True}
 
@@ -563,7 +572,7 @@ def remove_pin(pin_id):
   # Keep exported/publication records and image files for immutable batch
   # snapshots and duplicate checks. Unschedule only locally queued Pins.
   status='draft' if pin['status'] in ('draft','ready','scheduled','missed','failed') else pin['status']
-  with db() as c:c.execute('UPDATE pins SET removed_at=?,status=? WHERE id=?',(datetime.now(timezone.utc).isoformat(),status,pin_id))
+  with db() as c:c.execute('UPDATE pins SET removed_at=?,status=?,manual_approved_at=? WHERE id=?',(datetime.now(timezone.utc).isoformat(),status,'' if status=='draft' else pin.get('manual_approved_at',''),pin_id))
  return {'ok':True}
 
 def restore_pin(pin_id):
@@ -729,12 +738,13 @@ def disconnect_wordpress(site_id):
 
 def editable_pin(pin):
  guard_approval_job(pin)
+ guard_cleanup_job(pin)
  if pin.get('removed_at'):raise ValueError('Restore this Pin from Removed before editing it')
  if pin['status'] in ('published','publishing','exported','uploaded'):raise ValueError('This Pin is locked. Discard its unuploaded batch before changing the image.')
 
 def store_hosted_image(pin_id,image,url):
  pin=one('SELECT * FROM pins WHERE id=?',(pin_id,));editable_pin(pin)
- with db() as c:c.execute("UPDATE pins SET image=?,media_url=?,status='draft',error='' WHERE id=?",(image,url,pin_id))
+ with db() as c:c.execute("UPDATE pins SET image=?,media_url=?,status='draft',manual_approved_at='',error='' WHERE id=?",(image,url,pin_id))
  return one('SELECT * FROM pins WHERE id=?',(pin_id,))
 
 def protect_hosted_image_change(pin):
@@ -778,20 +788,20 @@ def _upload_wordpress_image(pin_id):
   c.execute('UPDATE pins SET image_webp=? WHERE id=?',(webp,pin_id))
  return store_hosted_image(pin_id,pin['image'],url)
 
-def approve_pin(pin_id,expected_snapshot=None):
+def approve_pin(pin_id,expected_snapshot=None,manual=False):
  with LOCK:
   pin=one('SELECT * FROM pins WHERE id=?',(pin_id,));editable_pin(pin)
   if expected_snapshot is not None and approval_snapshot(pin)!=expected_snapshot:raise ValueError('This Pin changed after it was queued. Review it and approve again.')
   csv=pin.get('workflow')=='csv'
-  if csv:validate_csv_pin(pin,require_media=False)
-  else:validate_pin(pin)
+  if csv:validate_csv_pin(pin,require_media=False,check_rules=not manual)
+  else:validate_pin(pin,check_rules=not manual)
   duplicates=rows("SELECT id FROM pins WHERE id!=? AND site_id=? AND image=? AND status IN ('scheduled','publishing','published','exported','uploaded','ready')",(pin_id,pin['site_id'],pin['image']))
   if duplicates:raise ValueError('This image is already approved, scheduled or published for this account')
   pin=_upload_wordpress_image(pin_id)
-  if csv:validate_csv_pin(pin)
-  else:validate_pin(pin)
+  if csv:validate_csv_pin(pin,check_rules=not manual)
+  else:validate_pin(pin,check_rules=not manual)
   # 'ready' is the existing approved state consumed by the CSV batch workflow.
-  with db() as c:c.execute("UPDATE pins SET status=?,error='' WHERE id=?",('ready' if csv else 'scheduled',pin_id))
+  with db() as c:c.execute("UPDATE pins SET status=?,manual_approved_at=?,error='' WHERE id=?",('ready' if csv else 'scheduled',datetime.now(timezone.utc).isoformat() if manual else '',pin_id))
   return one('SELECT * FROM pins WHERE id=?',(pin_id,))
 
 def approval_snapshot(pin):
@@ -806,7 +816,7 @@ def guard_approval_job(pin):
  if rows("SELECT pin_id FROM approval_jobs WHERE pin_id=? AND status IN ('queued','uploading')",(pin['id'],)):
   raise ValueError('This Pin is queued for approval. Cancel its queued approval or wait for the upload to finish before changing it.')
 
-def queue_approvals(ids):
+def queue_approvals(ids,manual=True):
  if not isinstance(ids,list) or not ids or len(ids)>200 or any(not isinstance(i,str) for i in ids):raise ValueError('Choose between 1 and 200 Pins to approve')
  accepted=[];failures=[]
  # Do not acquire the upload lock: new selections must remain responsive while
@@ -821,16 +831,17 @@ def queue_approvals(ids):
    try:
     if not pin:raise ValueError('Pin not found')
     pin=dict(pin)
+    guard_cleanup_job(pin)
     if pin.get('removed_at') or pin['status'] not in ('draft','failed','missed'):raise ValueError('Choose an unapproved Pin from the library')
     if job and job['status']=='uncertain' and not pin.get('media_url'):raise ValueError('Check the WordPress Media Library, then use the uploaded image’s public URL in the editor before retrying.')
-    if pin.get('workflow')=='csv':validate_csv_pin(pin,require_media=False)
-    else:validate_pin(pin)
+    if pin.get('workflow')=='csv':validate_csv_pin(pin,require_media=False,check_rules=not manual)
+    else:validate_pin(pin,check_rules=not manual)
     if not pin.get('media_url') and not WP_CREDS.get(pin['site_id']):raise ValueError('Connect WordPress before approving this Pin')
     error='';status='queued';accepted.append(pin_id)
    except ValueError as e:
     error=str(e);status='uncertain' if job and job['status']=='uncertain' else 'failed';failures.append({'id':pin_id,'error':error})
    if pin:
-    c.execute('INSERT OR REPLACE INTO approval_jobs(pin_id,status,queued_at,error,snapshot) VALUES(?,?,?,?,?)',(pin_id,status,datetime.now(timezone.utc).isoformat(),error,approval_snapshot(dict(pin))))
+    c.execute('INSERT OR REPLACE INTO approval_jobs(pin_id,status,queued_at,error,snapshot,manual) VALUES(?,?,?,?,?,?)',(pin_id,status,datetime.now(timezone.utc).isoformat(),error,approval_snapshot(dict(pin)),int(manual)))
  APPROVAL_WAKE.set()
  return {'accepted':accepted,'failures':failures,'jobs':approval_jobs()}
 
@@ -849,7 +860,7 @@ def process_next_approval():
   c.execute("UPDATE approval_jobs SET status='uploading',started_at=? WHERE pin_id=?",(datetime.now(timezone.utc).isoformat(),job['pin_id']))
  APPROVAL_CONTEXT.pin_id=job['pin_id'];APPROVAL_CONTEXT.upload_attempted=False;APPROVAL_CONTEXT.upload_rejected=False
  status='approved';error=''
- try:approve_pin(job['pin_id'],expected_snapshot=job['snapshot'])
+ try:approve_pin(job['pin_id'],expected_snapshot=job['snapshot'],manual=bool(job['manual']))
  except Exception as e:
   pin=one('SELECT * FROM pins WHERE id=?',(job['pin_id'],))
   uncertain=APPROVAL_CONTEXT.upload_attempted and not APPROVAL_CONTEXT.upload_rejected and not pin.get('media_url')
@@ -934,7 +945,7 @@ def apply_template(data,preview=False):
   settings=json.dumps({'style':style,'ink':ink.lower(),'paper':paper.lower(),'layout':layout,'sources':sources,'text_position':geometry['position'],'editorial_text':editorial_text,'photo_coverage':geometry.get('photo_coverage')})
   attach_local_image(pin,(ASSETS/name).read_bytes(),settings);pin['error']=''
   with db() as c:
-   fields=['image','image_webp','media_url','status','error','template_settings']
+   fields=['image','image_webp','media_url','status','error','template_settings','manual_approved_at']
    c.execute('UPDATE pins SET '+','.join(key+'=?' for key in fields)+' WHERE id=?',[pin[key] for key in fields]+[pin['id']])
   return one('SELECT * FROM pins WHERE id=?',(pin['id'],))
 
@@ -950,10 +961,138 @@ def remove_wordpress_image(pin_id):
   result=wp_request(pin['site_id'],'media/'+cached[0]['wp_media_id']+'?force=true',method='DELETE')
   if not result.get('deleted'):raise ValueError('WordPress did not confirm removal. The public image URL has been kept.')
   with db() as c:
-   c.execute("UPDATE pins SET media_url='',status='draft',error='' WHERE site_id=? AND media_url=?",(pin['site_id'],pin['media_url']))
+   c.execute("UPDATE pins SET media_url='',status='draft',manual_approved_at='',error='' WHERE site_id=? AND media_url=?",(pin['site_id'],pin['media_url']))
    c.execute('DELETE FROM hosted_images WHERE site_id=? AND media_url=?',(pin['site_id'],pin['media_url']))
   return one('SELECT * FROM pins WHERE id=?',(pin_id,))
 
+
+def init_media_cleanup(c):
+ c.execute("CREATE TABLE IF NOT EXISTS media_cleanup_jobs(id TEXT PRIMARY KEY,site_id TEXT NOT NULL,wp_media_id TEXT NOT NULL,media_url TEXT NOT NULL,title TEXT NOT NULL,pin_ids TEXT NOT NULL,status TEXT NOT NULL,queued_at TEXT NOT NULL,started_at TEXT DEFAULT '',finished_at TEXT DEFAULT '',error TEXT DEFAULT '',UNIQUE(site_id,wp_media_id))")
+ c.execute("UPDATE media_cleanup_jobs SET status='failed',finished_at=?,error='App stopped during cleanup. Review and retry; WordPress will be checked before another deletion.' WHERE status IN ('checking','deleting')",(datetime.now(timezone.utc).isoformat(),))
+
+def media_cleanup_jobs():
+ result=rows('SELECT * FROM media_cleanup_jobs ORDER BY queued_at DESC,id')
+ for job in result:job['pin_ids']=json.loads(job['pin_ids'])
+ return result
+
+def guard_cleanup_job(pin):
+ if rows("SELECT id FROM media_cleanup_jobs WHERE site_id=? AND status IN ('queued','checking','deleting') AND (media_url=? OR pin_ids LIKE ?)",(pin['site_id'],pin.get('media_url',''),'%'+'"'+pin['id']+'"'+'%')):
+  raise ValueError('This image is queued for WordPress cleanup. Cancel its waiting cleanup or wait for it to finish before changing this Pin.')
+
+def media_cleanup_candidates(site_id):
+ one('SELECT id FROM sites WHERE id=?',(site_id,))
+ groups={}
+ for image in rows("SELECT * FROM hosted_images WHERE site_id=? AND wp_media_id!=''",(site_id,)):
+  if str(image['wp_media_id']).isdigit():groups.setdefault(str(image['wp_media_id']),[]).append(image)
+ pins=rows('SELECT * FROM pins WHERE site_id=?',(site_id,))
+ batches={b['id']:b for b in rows('SELECT * FROM export_batches WHERE site_id=?',(site_id,))}
+ approvals={j['pin_id'] for j in approval_jobs() if j['status'] in ('queued','uploading')}
+ running={j['wp_media_id'] for j in media_cleanup_jobs() if j['site_id']==site_id and j['status'] in ('queued','checking','deleting') and j['id']!=getattr(CLEANUP_CONTEXT,'job_id',None)}
+ now=datetime.now(timezone.utc);candidates=[];blocked=0
+ for media_id,images in groups.items():
+  urls={i['media_url'] for i in images};names={i['image'] for i in images}
+  refs=[p for p in pins if p.get('media_url') in urls or p.get('image_webp') in names or p.get('image') in names]
+  allowed=bool(refs) and len(urls)==1;requires_confirmation=False
+  for pin in refs:
+   try:past=bool(pin['scheduled_at']) and parse_date(pin['scheduled_at'])<now
+   except (ValueError,TypeError):past=False
+   batch=batches.get(pin.get('exported_batch'))
+   uploaded=pin['status']=='uploaded' and pin.get('workflow')=='csv' and batch and batch['status']=='uploaded' and pin['id'] in json.loads(batch['pin_ids'])
+   if not past or pin['id'] in approvals or not (pin['status']=='published' or uploaded):allowed=False
+   requires_confirmation=requires_confirmation or bool(uploaded)
+   # The local original must exist before its remote copy can be removed.
+   if not pin.get('image') or not (ASSETS/pin['image']).is_file():allowed=False
+  if not allowed:blocked+=1;continue
+  if media_id in running:continue
+  candidates.append({'media_id':media_id,'media_url':next(iter(urls)),'pin_ids':[p['id'] for p in refs],'title':refs[0]['title'],'image':refs[0]['image'],'pin_count':len(refs),'last_publish_at':max(refs,key=lambda p:parse_date(p['scheduled_at']))['scheduled_at'],'requires_confirmation':requires_confirmation})
+ return candidates,blocked
+
+def media_cleanup_preview(site_id):
+ candidates,blocked=media_cleanup_candidates(site_id)
+ return {'candidates':candidates,'blocked_count':blocked,'jobs':[j for j in media_cleanup_jobs() if j['site_id']==site_id],'connected':bool(WP_CREDS.get(site_id))}
+
+def queue_media_cleanup(data):
+ site_id=data.get('site','');one('SELECT id FROM sites WHERE id=?',(site_id,))
+ ids=data.get('ids')
+ if not isinstance(ids,list) or not ids or len(ids)>200 or any(not isinstance(i,str) for i in ids):raise ValueError('Select between 1 and 200 uploaded images')
+ if data.get('confirm_delete') is not True:raise ValueError('Review the images and confirm permanent WordPress deletion')
+ if not WP_CREDS.get(site_id):raise ValueError('Connect WordPress before cleaning up its uploads')
+ with LOCK:
+  available={c['media_id']:c for c in media_cleanup_candidates(site_id)[0]}
+  selected=[]
+  for media_id in dict.fromkeys(ids):
+   if media_id not in available:raise ValueError('This image is no longer available for cleanup. Refresh the list; it may still be needed by another Pin.')
+   item=available[media_id]
+   if item['requires_confirmation'] and data.get('published_confirmed') is not True:raise ValueError('Confirm that the selected CSV Pins have published on Pinterest')
+   selected.append(item)
+  with db() as c:
+   for item in selected:
+    c.execute('INSERT OR REPLACE INTO media_cleanup_jobs(id,site_id,wp_media_id,media_url,title,pin_ids,status,queued_at) VALUES(?,?,?,?,?,?,?,?)',(uid(),site_id,item['media_id'],item['media_url'],item['title'],json.dumps(item['pin_ids']),'queued',datetime.now(timezone.utc).isoformat()))
+ CLEANUP_WAKE.set()
+ return {'queued':len(selected),'jobs':media_cleanup_jobs()}
+
+def cancel_media_cleanup(job_id):
+ with db() as c:
+  changed=c.execute("UPDATE media_cleanup_jobs SET status='cancelled',finished_at=? WHERE id=? AND status='queued'",(datetime.now(timezone.utc).isoformat(),job_id)).rowcount
+ if not changed:raise ValueError('This cleanup has already started or is no longer queued')
+ return {'jobs':media_cleanup_jobs()}
+
+def cleanup_item_for_job(job):
+ # Include the current job when rechecking eligibility inside the worker.
+ items,_=media_cleanup_candidates(job['site_id'])
+ item=next((x for x in items if x['media_id']==job['wp_media_id']),None)
+ if not item:raise ValueError('Image cleanup was stopped because its Pins, schedules or uploads changed. Refresh the list and review it again.')
+ if item['media_url']!=job['media_url'] or set(item['pin_ids'])!=set(json.loads(job['pin_ids'])):raise ValueError('The image references changed after cleanup was queued. Review it again.')
+ return item
+
+def process_next_media_cleanup():
+ with db() as c:
+  c.execute('BEGIN IMMEDIATE')
+  row=c.execute("SELECT * FROM media_cleanup_jobs WHERE status='queued' ORDER BY queued_at,id LIMIT 1").fetchone()
+  if not row:return False
+  job=dict(row)
+  c.execute("UPDATE media_cleanup_jobs SET status='checking',started_at=? WHERE id=?",(datetime.now(timezone.utc).isoformat(),job['id']))
+ try:
+  with LOCK:
+   CLEANUP_CONTEXT.job_id=job['id']
+   cleanup_item_for_job(job)
+   missing=False
+   try:media=wp_request(job['site_id'],'media/'+job['wp_media_id']+'?context=edit&_fields=id,source_url,post')
+   except HTTPError as error:
+    if error.code!=404:raise
+    # Only WordPress's explicit missing-attachment result confirms removal.
+    # https://developer.wordpress.org/reference/classes/wp_rest_posts_controller/get_post/
+    try:missing=json.loads(error.read(4000)).get('code')=='rest_post_invalid_id'
+    except Exception:missing=False
+    if not missing:raise
+   if not missing:
+    if str(media.get('id'))!=job['wp_media_id'] or media.get('source_url')!=job['media_url']:raise ValueError('WordPress returned a different image. Nothing was deleted.')
+    if not unquote(urlparse(media['source_url']).path).rsplit('/',1)[-1].startswith('pin-studio-'):raise ValueError('This WordPress file is not a Pin Studio upload. Nothing was deleted.')
+    if media.get('post'):raise ValueError('This image is attached to a WordPress post. Nothing was deleted.')
+    cleanup_item_for_job(job)
+    with db() as c:c.execute("UPDATE media_cleanup_jobs SET status='deleting' WHERE id=?",(job['id'],))
+    result=wp_request(job['site_id'],'media/'+job['wp_media_id']+'?force=true',method='DELETE')
+    if result.get('deleted') is not True:raise ValueError('WordPress did not confirm deletion. Local records were kept; review and retry.')
+   now=datetime.now(timezone.utc).isoformat()
+   with db() as c:
+    c.execute("UPDATE pins SET media_url='',wp_cleaned_at=? WHERE site_id=? AND media_url=?",(now,job['site_id'],job['media_url']))
+    for pin_id in json.loads(job['pin_ids']):c.execute('UPDATE pins SET wp_cleaned_at=? WHERE id=? AND site_id=?',(now,pin_id,job['site_id']))
+    c.execute('DELETE FROM hosted_images WHERE site_id=? AND (wp_media_id=? OR media_url=?)',(job['site_id'],job['wp_media_id'],job['media_url']))
+    c.execute("UPDATE media_cleanup_jobs SET status='deleted',finished_at=?,error='' WHERE id=?",(now,job['id']))
+ except Exception as error:
+  message='WordPress rejected the request (HTTP '+str(error.code)+').' if isinstance(error,HTTPError) else str(error)
+  with db() as c:c.execute("UPDATE media_cleanup_jobs SET status='failed',finished_at=?,error=? WHERE id=?",(datetime.now(timezone.utc).isoformat(),message,job['id']))
+ finally:CLEANUP_CONTEXT.job_id=None
+ return True
+
+CLEANUP_CONTEXT=threading.local()
+def media_cleanup_worker():
+ while True:
+  CLEANUP_WAKE.clear()
+  try:
+   while process_next_media_cleanup():pass
+  except Exception as error:print('WordPress cleanup: '+str(error),flush=True)
+  CLEANUP_WAKE.wait(2)
 
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
@@ -976,7 +1115,8 @@ class Handler(BaseHTTPRequestHandler):
    if p.path=='/wordpress-connected':
     self.send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Return to Pin Studio</title><body style="font:18px system-ui;max-width:560px;margin:12vh auto;padding:24px;color:#23483c"><h1>Return to Pin Studio</h1><p>Your connection result is ready in the Pin Studio tab. You can close this window.</p><p><a href="'+BASE+'">Open Pin Studio</a></p><p>Connecting does not upload any images.</p></body></html>','text/html; charset=utf-8');return
    if p.path=='/api/state':
-    self.send({'csrf':CSRF,'app_version':'new-york-csv-5','schedule_timezone':SCHEDULE_ZONE,'sites':rows('SELECT * FROM sites'),'articles':article_state(),'pins':pin_state(),'approval_jobs':approval_jobs(),'removed_pins':rows("SELECT * FROM pins WHERE removed_at!='' ORDER BY removed_at DESC"),'seasons':rows('SELECT * FROM seasons ORDER BY name'),'batches':batch_state(),'wp_connected':{x['id']:bool(WP_CREDS.get(x['id'])) for x in rows('SELECT id FROM sites')},'wp_remembered':remembered_wordpress(),'wp_keychain_available':sys.platform=='darwin','wp_connection_errors':WP_CONNECTION_ERRORS,'connected':{s['id']:bool(token(s['id'])) for s in rows('SELECT id FROM sites')},'publishing':bool(rows("SELECT * FROM settings WHERE key='publishing' AND value='true'"))});return
+    self.send({'csrf':CSRF,'app_version':'new-york-csv-7','schedule_timezone':SCHEDULE_ZONE,'sites':rows('SELECT * FROM sites'),'articles':article_state(),'pins':pin_state(),'approval_jobs':approval_jobs(),'cleanup_jobs':media_cleanup_jobs(),'removed_pins':rows("SELECT * FROM pins WHERE removed_at!='' ORDER BY removed_at DESC"),'seasons':rows('SELECT * FROM seasons ORDER BY name'),'batches':batch_state(),'wp_connected':{x['id']:bool(WP_CREDS.get(x['id'])) for x in rows('SELECT id FROM sites')},'wp_remembered':remembered_wordpress(),'wp_keychain_available':sys.platform=='darwin','wp_connection_errors':WP_CONNECTION_ERRORS,'connected':{s['id']:bool(token(s['id'])) for s in rows('SELECT id FROM sites')},'publishing':bool(rows("SELECT * FROM settings WHERE key='publishing' AND value='true'"))});return
+   if p.path=='/api/wp-cleanup':self.send(media_cleanup_preview(query.get('site',[''])[0]));return
    if p.path=='/api/batch-csv':
     batch,content=batch_csv(query.get('id',[''])[0]);self.send(content,'text/csv; charset=utf-8',filename='pinterest-'+batch['id'][:12]+'.csv');return
    if p.path=='/api/article-photos':self.send(article_photo_choices(query.get('article',[''])[0],query.get('refresh',[''])[0]=='1'));return
@@ -1020,8 +1160,10 @@ class Handler(BaseHTTPRequestHandler):
    elif path=='/api/template':result=apply_template(a)
    elif path=='/api/approval-queue':result=queue_approvals(a.get('ids'))
    elif path=='/api/approval-cancel':result=cancel_approval(a['id'])
-   elif path=='/api/approve':result=approve_pin(a['id'])
+   elif path=='/api/approve':result=approve_pin(a['id'],manual=True)
    elif path=='/api/wp-upload':result=upload_wordpress_image(a['id'])
+   elif path=='/api/wp-cleanup':result=queue_media_cleanup(a)
+   elif path=='/api/wp-cleanup-cancel':result=cancel_media_cleanup(a['id'])
    elif path=='/api/wp-remove-image':result=remove_wordpress_image(a['id'])
    elif path=='/api/use-media':result=use_public_image(a['id'],a['url'])
    elif path=='/api/connect':
@@ -1034,7 +1176,7 @@ class Handler(BaseHTTPRequestHandler):
     result={'ok':True}
    elif path in ['/api/save','/api/image','/api/draft','/api/csv-mode']:
     p=one('SELECT * FROM pins WHERE id=?',(a['id'],))
-    guard_approval_job(p)
+    guard_approval_job(p);guard_cleanup_job(p)
     if p.get('removed_at'):raise ValueError('Restore this Pin from Removed before editing it')
     if p['status'] in ['published','publishing','exported','uploaded']:raise ValueError('This pin is locked. Discard its unuploaded CSV batch before editing, or manage an uploaded Pin in Pinterest.')
     if path=='/api/save':
@@ -1053,15 +1195,15 @@ class Handler(BaseHTTPRequestHandler):
      if p['status']=='uncertain':raise ValueError('Check the uncertain publishing result in Pinterest before converting this Pin')
      p['workflow']='csv';p['status']='draft'
     elif path=='/api/draft':p['status']='draft'
-    p['error']=''
+    p['error']='';p['manual_approved_at']=''
     with LOCK:
      with db() as c:
-      guard_approval_job(p)
+      guard_approval_job(p);guard_cleanup_job(p)
       current=c.execute('SELECT status,removed_at FROM pins WHERE id=?',(p['id'],)).fetchone()
       if current['removed_at']:raise ValueError('Restore this Pin from Removed before editing it')
       if current[0] in ('publishing','published','exported','uploaded'):raise ValueError('Pin is currently publishing or already published')
       if p['status'] in ('ready','scheduled'):
-       rule_error=article_rule_error(p['article_id'],p['scheduled_at'],p.get('schedule_timezone','America/New_York'),p['id'],p['link'])
+       rule_error=pin_rule_error(p)
        if rule_error:raise ValueError(rule_error)
       fields=[k for k in p if k!='id'];c.execute('UPDATE pins SET '+','.join(k+'=?' for k in fields)+' WHERE id=?',[p[k] for k in fields]+[p['id']])
     result=p
@@ -1070,6 +1212,6 @@ class Handler(BaseHTTPRequestHandler):
   except Exception as e:self.send({'error':str(e) if not isinstance(e,HTTPError) else 'The remote service rejected the request (HTTP '+str(e.code)+').'},code=400)
 
 if __name__=='__main__':
- init();restore_wordpress_connections();threading.Thread(target=worker,daemon=True).start();threading.Thread(target=approval_worker,daemon=True).start()
+ init();restore_wordpress_connections();threading.Thread(target=worker,daemon=True).start();threading.Thread(target=approval_worker,daemon=True).start();threading.Thread(target=media_cleanup_worker,daemon=True).start()
  print(f'Pin Studio is running at {BASE}',flush=True)
  ThreadingHTTPServer(('127.0.0.1',PORT),Handler).serve_forever()
