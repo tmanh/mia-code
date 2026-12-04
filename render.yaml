@@ -1,0 +1,26 @@
+# Deploy from GitHub using Render's New > Blueprint flow.
+# This uses paid compute and a persistent disk. Review costs before deployment.
+services:
+  - type: web
+    name: pin-studio
+    runtime: docker
+    plan: 0.5c-512mb
+    region: frankfurt
+    numInstances: 1
+    dockerfilePath: ./pin-studio/Dockerfile
+    dockerContext: ./pin-studio
+    healthCheckPath: /healthz
+    autoDeployTrigger: "off"
+    disk:
+      name: pin-studio-library
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PIN_STUDIO_USERNAME
+        value: studio
+      - key: PIN_STUDIO_PASSWORD
+        generateValue: true
+      - key: PIN_STUDIO_BIND
+        value: 0.0.0.0
+      - key: PIN_STUDIO_DATA
+        value: /var/data/pin-studio

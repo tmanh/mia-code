@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Pin Studio. Python standard library + Pillow; listens on loopback only."""
+"""Pin Studio. Local by default; authenticated HTTPS hosting is opt-in."""
 import base64,csv,hashlib,html,io,ipaddress,json,math,os,re,secrets,sqlite3,ssl,sys,threading,time,uuid
 from datetime import datetime,timezone
 from zoneinfo import ZoneInfo
@@ -14,12 +14,14 @@ ROOT=Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
 import template_photos
 import editorial_templates
+from web_access import WebAccess
+WEB=WebAccess()
 DATA=Path(os.environ.get('PIN_STUDIO_DATA',str(ROOT/'data')));DATA.mkdir(parents=True,exist_ok=True)
 ASSETS=DATA/'images';ASSETS.mkdir(exist_ok=True)
 DB=DATA/'studio.sqlite3';CSRF=secrets.token_urlsafe(32);TOKENS={};WP_CREDS={};WP_CONNECTION_ERRORS={};LOCK=threading.Lock()
 WP_AUTH_FLOWS={}
 APPROVAL_WAKE=threading.Event();APPROVAL_CONTEXT=threading.local();CLEANUP_WAKE=threading.Event()
-PORT=int(os.environ.get('PORT','8765'));BASE=f'http://localhost:{PORT}'
+PORT=int(os.environ.get('PORT','8765'));BASE=WEB.public_url or f'http://localhost:{PORT}'
 SCHEDULE_ZONE='America/New_York'
 def db():
  c=sqlite3.connect(DB,timeout=20);c.row_factory=sqlite3.Row;return c
@@ -692,7 +694,7 @@ def start_wordpress_authorization(data):
   for flow in WP_AUTH_FLOWS.values():
    if flow['site']==site['id'] and flow['status']=='pending':flow['status']='cancelled'
   WP_AUTH_FLOWS[state]={'site':site['id'],'remember':bool(data.get('remember')),'expires':now+600,'status':'pending','error':'','warning':''}
- callback=f'http://127.0.0.1:{PORT}/api/wp-auth-callback?'+urlencode({'state':state})
+ callback=(WEB.public_url or f'http://127.0.0.1:{PORT}')+'/api/wp-auth-callback?'+urlencode({'state':state})
  authorization=site['url'].rstrip('/')+'/wp-admin/authorize-application.php?'+urlencode({
   'app_name':'Pin Studio','app_id':'1a8bc92c-824c-4c3a-baa4-090eea77eb61',
   'success_url':callback,'reject_url':callback+'&success=false'})
@@ -1101,12 +1103,20 @@ class Handler(BaseHTTPRequestHandler):
   elif isinstance(data,str):data=data.encode()
   self.send_response(code)
   if filename:self.send_header('Content-Disposition','attachment; filename="'+filename+'"')
-  self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(data)));self.send_header('X-Content-Type-Options','nosniff');self.send_header('Cache-Control','no-store');self.send_header('Referrer-Policy','no-referrer');self.end_headers();self.wfile.write(data)
+  self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(data)));self.send_header('X-Content-Type-Options','nosniff');self.send_header('X-Frame-Options','DENY');self.send_header('Cache-Control','no-store');self.send_header('Referrer-Policy','no-referrer');self.end_headers();self.wfile.write(data)
  def guard(self):
-  if self.headers.get('Host') not in (f'localhost:{PORT}',f'127.0.0.1:{PORT}'):raise ValueError('Invalid host')
+  if not WEB.allows_host(self.headers.get('Host'),PORT):raise ValueError('Invalid host')
+  if not WEB.authenticated(self.headers.get('Authorization')):
+   body=b'Sign in to Pin Studio with your workspace username and password.'
+   self.send_response(401);self.send_header('WWW-Authenticate','Basic realm="Pin Studio", charset="UTF-8"');self.send_header('Content-Type','text/plain; charset=utf-8');self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.send_header('Referrer-Policy','no-referrer');self.end_headers();self.wfile.write(body)
+   return False
+  return True
  def do_GET(self):
   try:
-   self.guard();p=urlparse(self.path);query=parse_qs(p.query)
+   p=urlparse(self.path)
+   if p.path=='/healthz':self.send({'ok':True});return
+   if not self.guard():return
+   query=parse_qs(p.query)
    if p.path=='/api/wp-auth-callback':
     finish_wordpress_authorization(query)
     # Strip credentials from the browser address before displaying any result.
@@ -1135,10 +1145,10 @@ class Handler(BaseHTTPRequestHandler):
   except Exception as e:self.send({'error':str(e)},code=400)
  def do_POST(self):
   try:
-   self.guard()
+   if not self.guard():return
    if self.headers.get('X-CSRF-Token')!=CSRF:raise ValueError('Refresh the app and try again')
    n=int(self.headers.get('Content-Length','0'))
-   if n>22_000_000:raise ValueError('Upload is too large')
+   if not 0<=n<=22_000_000:raise ValueError('Invalid upload size')
    a=json.loads(self.rfile.read(n));path=urlparse(self.path).path
    if path=='/api/site':
     result=add_site(a.get('name',''),a.get('url',''))
@@ -1214,4 +1224,4 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=='__main__':
  init();restore_wordpress_connections();threading.Thread(target=worker,daemon=True).start();threading.Thread(target=approval_worker,daemon=True).start();threading.Thread(target=media_cleanup_worker,daemon=True).start()
  print(f'Pin Studio is running at {BASE}',flush=True)
- ThreadingHTTPServer(('127.0.0.1',PORT),Handler).serve_forever()
+ ThreadingHTTPServer((WEB.bind,PORT),Handler).serve_forever()

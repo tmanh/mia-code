@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!requirements.txt
+!server.py
+!web_access.py
+!editorial_templates.py
+!template_photos.py
+!static/
+!static/**

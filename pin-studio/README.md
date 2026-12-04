@@ -1,6 +1,13 @@
 # Pin Studio
 
-A local Pinterest publishing workspace for your Mac. Python 3.9+ and Pillow are required. No Node or database server is needed.
+A Pinterest publishing workspace with a browser GUI. Run it locally on your Mac,
+or use the [web hosting setup](HOSTING.md) to open the same shared workspace from
+any PC. Local use requires Python 3.9+ and Pillow. No Node or database server is needed.
+
+The instructions below describe the local Mac app. In the hosted version,
+workspace data and draft artwork are saved on the hosting server, and WordPress
+returns to the hosted HTTPS address. WordPress connections last until the server
+restarts; macOS Keychain is available only in the local Mac app.
 
 ## Start
 

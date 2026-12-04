@@ -1,5 +1,15 @@
 # mia-code
 
+## Pin Studio from any PC
+
+Pin Studio already has a browser GUI. The repository now includes a
+password-protected web hosting setup so you can share one link and one saved
+library across PCs, without installing Python on those PCs.
+
+See [Pin Studio web setup](pin-studio/HOSTING.md). The prepared deployment uses
+Render connected to this GitHub repository, with paid compute and persistent
+storage. Deployment has to be completed before there is a live GUI link.
+
 ## Batch Photo Adjuster
 
 Open `batch-photo-adjuster.html` in a browser to auto-adjust and export many
