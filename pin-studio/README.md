@@ -2,6 +2,19 @@
 
 A local Pinterest publishing workspace for your Mac. Python 3.9+ and Pillow are required. No Node or database server is needed.
 
+## Editable template library
+
+Open **Template library** in the sidebar to browse 17 travel and recipe starter
+styles inspired by the supplied references. Choose a template and article, edit
+the display wording, type, colors and article photos, then **Save draft**.
+Photo focus and zoom are adjustable. **Save as template** adds your own style
+to the website's reusable collection. Each new Pin keeps its own editable text
+and original photos. Templates and drafts stay local until you approve/upload.
+
+See [Template library guide and skill API](TEMPLATE_LIBRARY.md) for the controls
+and the API used by the Pinterest creation skill. The reference starters use the example proportions. Choose the 2:3 photo-led
+layouts when you need at least 70% actual photograph coverage.
+
 ## Start
 
 **Double-click `Pin Studio.app`** in your user Applications folder (`~/Applications`). It opens the workspace in your browser and starts the app quietly in the background. No Terminal commands are needed. Reopening it brings you back to the same workspace.
@@ -51,7 +64,7 @@ Exported, uploaded and published records retain their status and immutable CSV h
 
 You can ask the assistant in this Codex workspace to prepare batches directly in the running local app as drafts: identify the website/articles, image source, intended boards and date range. Review the drafts before approving/exporting. Pin Studio does not currently have an in-app Codex generation button; it would need a separate local Codex integration.
 
-In **Bulk upload**, **Download latest CSV** sits beside **Create CSV batch** and downloads the newest batch for the selected website. It is unavailable when that batch is discarded or blocked. **Your CSV batches** lists 10 batches per page, newest first, with numbered pages and Previous/Next controls. Creating a batch returns the history to page 1.
+In **Bulk upload**, **Download latest CSV** sits beside **Create CSV batch** and downloads the newest batch for the selected website. It is unavailable when that batch is discarded or blocked. **Upload CSV to Pinterest** opens Pinterest in the current browser tab. Use Back to return to Pin Studio. **Your CSV batches** lists 10 batches per page, newest first, with numbered pages and Previous/Next controls. Creating a batch returns the history to page 1.
 
 ## Limited URLs
 
@@ -94,6 +107,18 @@ The **Clean up WordPress** button in the header opens a review for the selected 
 Select up to 200 images and click **Permanently remove … images from WordPress**. A saved background queue checks the attachment ID, original source URL, Pin Studio filename and unattached WordPress post field again before deleting it. A waiting cleanup can be cancelled; a running deletion must finish. Local JPEGs/WebPs, Pin statuses, publish times, manual approvals and CSV history stay saved. Cleaned Pins show a note in the library. Old batches whose images have been removed cannot be downloaded for reuse.
 
 Errors leave local records and URLs intact and do not stop the remaining jobs. The app does not repeat an interrupted deletion automatically. On an explicit retry, it first checks WordPress; an attachment already confirmed missing is reconciled locally without issuing another DELETE. Only WordPress’s [explicit missing-post response](https://developer.wordpress.org/reference/classes/wp_rest_posts_controller/get_post/) is accepted for that recovery. No cleanup is started merely by opening the dialog or installing the update.
+
+## Automatically reschedule overdue local Pins
+
+In **Schedule** or **Connections**, use **Automatic rescheduling** for the selected website. The saved per-website switch enables a background check on startup and every minute while Pin Studio is running. **Move overdue Pins now** runs the same check immediately.
+
+The planner moves overdue local drafts and approvals to a suitable later New York day within the Pin’s original calendar month. It uses 12:00–23:59, allows up to 22 Pins per account/day under the approximate daily target, and keeps at least 48 elapsed hours and a two-day New York date difference between the same canonical URL. It counts existing dated drafts, future reservations and removed publication history. It chooses the earliest suitable day, keeps the old hour/minute when possible, and otherwise finds an unoccupied time. Other future Pins are kept in place.
+
+Existing approval status, saved manual article-rule exceptions, artwork, hosted images and metadata are preserved. Unapproved drafts still follow season and Limited rules. A missed Pin returns to draft with a new date; rescheduling does not approve it or retry publishing. Direct-API scheduled Pins keep their existing 15-minute publishing grace window. Exported/prepared CSVs, uploaded and published Pins, uncertain outcomes, removed Pins, Pins locked to a batch, and active upload/cleanup work are excluded. This does not update a schedule already sent to Pinterest.
+
+If no suitable later date remains in that month, the Pin keeps its date and appears under **Needs attention** with the reason. Cards show the original date after an automatic move, and the settings panel lists recent moves. The audit is saved in `reschedule_events`. Editor saves include `schedule_expected` so saving unrelated copy from an editor opened before the move keeps the automatic date; an explicitly changed date still wins.
+
+Read-only `GET /api/reschedule-preview?site=KUC` previews the current plan. `POST /api/auto-reschedule` with `{site, enabled}` saves the setting and processes overdue Pins when enabled. `POST /api/reschedule-now` with `{site}` runs for an enabled website. These endpoints require the existing CSRF token for writes and perform no WordPress uploads or Pinterest publication.
 
 ## Existing direct-API Pins
 

@@ -13,12 +13,14 @@ from PIL import Image,ImageOps,ImageDraw,ImageFont
 ROOT=Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
 import template_photos
+import auto_reschedule
 import editorial_templates
+import template_library
 DATA=Path(os.environ.get('PIN_STUDIO_DATA',str(ROOT/'data')));DATA.mkdir(parents=True,exist_ok=True)
 ASSETS=DATA/'images';ASSETS.mkdir(exist_ok=True)
 DB=DATA/'studio.sqlite3';CSRF=secrets.token_urlsafe(32);TOKENS={};WP_CREDS={};WP_CONNECTION_ERRORS={};LOCK=threading.Lock()
 WP_AUTH_FLOWS={}
-APPROVAL_WAKE=threading.Event();APPROVAL_CONTEXT=threading.local();CLEANUP_WAKE=threading.Event()
+APPROVAL_WAKE=threading.Event();APPROVAL_CONTEXT=threading.local();CLEANUP_WAKE=threading.Event();AUTO_RESCHEDULE_WAKE=threading.Event()
 PORT=int(os.environ.get('PORT','8765'));BASE=f'http://localhost:{PORT}'
 SCHEDULE_ZONE='America/New_York'
 def db():
@@ -34,11 +36,13 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
   for name,url,key in [('Keep Up Cooking','https://keepupcooking.com','KUC'),('Mia Wanders','https://miawanders.com','MW')]:
    c.execute('INSERT OR IGNORE INTO sites VALUES(?,?,?,?)',(key,name,url,key))
   init_bulk(c)
+  c.execute("CREATE TABLE IF NOT EXISTS design_templates(id TEXT PRIMARY KEY,site_id TEXT NOT NULL,name TEXT NOT NULL,category TEXT NOT NULL,description TEXT NOT NULL,recipe TEXT NOT NULL,thumbnail TEXT NOT NULL,created_at TEXT NOT NULL,archived INTEGER NOT NULL DEFAULT 0)")
   c.execute("CREATE TABLE IF NOT EXISTS approval_jobs(pin_id TEXT PRIMARY KEY,status TEXT NOT NULL,queued_at TEXT NOT NULL,started_at TEXT DEFAULT '',finished_at TEXT DEFAULT '',error TEXT DEFAULT '',snapshot TEXT NOT NULL)")
   if 'manual' not in {r[1] for r in c.execute('PRAGMA table_info(approval_jobs)')}:c.execute('ALTER TABLE approval_jobs ADD COLUMN manual INTEGER NOT NULL DEFAULT 1')
   c.execute("UPDATE approval_jobs SET status='approved' WHERE status='uploading' AND pin_id IN (SELECT id FROM pins WHERE status IN ('ready','scheduled'))")
   c.execute("UPDATE approval_jobs SET status='uncertain',error='App stopped during approval. Check the WordPress Media Library and use its public image URL before retrying.',finished_at=? WHERE status='uploading'",(datetime.now(timezone.utc).isoformat(),))
   init_media_cleanup(c)
+  init_auto_reschedule(c)
   changed=c.execute('UPDATE pins SET schedule_timezone=? WHERE schedule_timezone!=?',(SCHEDULE_ZONE,SCHEDULE_ZONE)).rowcount
   if changed:
    for site in c.execute('SELECT id FROM sites').fetchall():invalidate_approvals(c,site['id'])
@@ -488,7 +492,7 @@ def pin_state():
   if pin.get('workflow')=='csv' and pin['status'] in ('draft','ready'):
    try:validate_csv_pin(pin)
    except Exception as error:pin['csv_error']=str(error)
- return pins
+ return reschedule_annotations(pins)
 
 def batch_state():
  result=rows('SELECT id,site_id,pin_ids,status,created_at FROM export_batches ORDER BY created_at DESC')
@@ -884,11 +888,126 @@ def article_photo_choices(article_id,refresh=False):
  site=one('SELECT * FROM sites WHERE id=?',(article['site_id'],))
  return template_photos.discover(article,site,http,public_media_url,refresh)
 
+def design_templates(site_id):
+ one('SELECT id FROM sites WHERE id=?',(site_id,))
+ items=[dict(item) for item in template_library.BUILTINS]
+ for row in rows('SELECT * FROM design_templates WHERE site_id=? AND archived=0 ORDER BY created_at DESC',(site_id,)):
+  recipe=json.loads(row['recipe']);layout=recipe['layout']
+  items.append({'id':row['id'],'name':row['name'],'category':row['category'],'description':row['description'],'builtin':False,'settings':recipe,'photo_count':template_library.photo_count(layout),'thumbnail':row['thumbnail'],'aspect_ratio':'9/16' if template_library.reference_spec(layout) else '2/3'})
+ return items
+
+def design_template(template_id,site_id):
+ item=next((item for item in design_templates(site_id) if item['id']==template_id),None)
+ if not item:raise ValueError('Template not found in this website’s library')
+ return item
+
+def save_design_template(data):
+ pin=one('SELECT * FROM pins WHERE id=?',(data['pin_id'],))
+ try:settings=json.loads(pin.get('template_settings') or '{}')
+ except ValueError:settings={}
+ if not settings.get('layout'):raise ValueError('Apply an editable template to this Pin first. An uploaded flat image has no editable layout.')
+ name=str(data.get('name','')).strip();category=str(data.get('category','food' if pin['site_id']=='KUC' else 'travel'))
+ description=str(data.get('description','')).strip()
+ if not name or len(name)>80 or len(description)>200 or category not in ('food','travel','general'):raise ValueError('Enter a template name of 1–80 characters and a valid category')
+ # Deliberately omit the article, source photos, display wording and destination.
+ keys=('layout','style','ink','paper','accent','motif','typography','text_position','text_layers')
+ recipe={key:settings[key] for key in keys if key in settings}
+ template_id='saved-'+uid()
+ with LOCK:
+  with db() as c:c.execute('INSERT INTO design_templates VALUES(?,?,?,?,?,?,?,?,0)',(template_id,pin['site_id'],name,category,description,json.dumps(recipe),pin['image'],datetime.now(timezone.utc).isoformat()))
+ return design_template(template_id,pin['site_id'])
+
+def archive_design_template(data):
+ item=design_template(str(data['id']),str(data['site']))
+ if item['builtin']:raise ValueError('Starter templates are kept in the library')
+ with LOCK:
+  with db() as c:c.execute('UPDATE design_templates SET archived=1 WHERE id=? AND site_id=?',(item['id'],data['site']))
+ return {'ok':True}
+
+TEMPLATE_THUMBNAILS={}
+TEMPLATE_SAMPLES={};TEMPLATE_SAMPLE_LOCK=threading.Lock()
+def design_template_thumbnail(template_id,site_id,article_id=''):
+ item=design_template(template_id,site_id)
+ if not article_id and item.get('thumbnail') and re.fullmatch(r'[0-9a-f]{64}\.jpg',item['thumbnail']) and (ASSETS/item['thumbnail']).is_file():return (ASSETS/item['thumbnail']).read_bytes()
+ settings=dict(item['settings'])
+ reference=template_library.reference_spec(settings['layout'])
+ sample_directory=DATA/'reference-samples'/item['category']
+ sample_files=[sample_directory/(name+'.webp') for name in reference.get('sample_photos',())] if reference and item['builtin'] and not article_id else []
+ if not all(path.is_file() for path in sample_files):sample_files=[]
+ sources=[]
+ if article_id:
+  article=one('SELECT * FROM articles WHERE id=? AND site_id=?',(article_id,site_id))
+  with TEMPLATE_SAMPLE_LOCK:
+   if article_id not in TEMPLATE_SAMPLES:
+    choices=article_photo_choices(article['id'])['photos'][:3]
+    TEMPLATE_SAMPLES[article_id]=[{'file':image_save(http(public_media_url(photo['url'])))} for photo in choices]
+   sources=TEMPLATE_SAMPLES[article_id]
+ elif not sample_files:
+  for pin in rows("SELECT template_settings FROM pins WHERE site_id=? AND template_settings!='' ORDER BY created_at DESC LIMIT 20",(site_id,)):
+   try:candidates=json.loads(pin['template_settings']).get('sources',[])
+   except ValueError:continue
+   for source in candidates:
+    filename=source.get('file','')
+    if re.fullmatch(r'[0-9a-f]{64}\.jpg',filename) and (ASSETS/filename).is_file() and source not in sources:sources.append(source)
+   if len(sources)>=3:break
+ key=(template_id,site_id,article_id,tuple(path.stat().st_mtime_ns for path in sample_files),json.dumps(sources[:3],sort_keys=True))
+ if key in TEMPLATE_THUMBNAILS:return TEMPLATE_THUMBNAILS[key]
+ photos=[]
+ try:
+  for path in sample_files:
+   with Image.open(path) as photo:photos.append(photo.convert('RGB'))
+  for source in sources[:3]:
+   with Image.open(ASSETS/source['file']) as photo:
+    sample=editorial_templates.crop_photo(photo.convert('RGB'),source.get('crop'));sample.thumbnail((1000,1500));photos.append(sample)
+  if not photos:
+   # A wireframe clearly identifies empty photo slots; no invented article photography.
+   placeholder=Image.new('RGB',(800,1000),'#d9e3df');draw=ImageDraw.Draw(placeholder)
+   draw.line((0,1000,800,0),fill='#b9cec5',width=12);draw.line((0,0,800,1000),fill='#b9cec5',width=12)
+   photos=[placeholder]
+  site_url=one('SELECT url FROM sites WHERE id=?',(site_id,))['url']
+  if article_id:
+   settings['editorial_text']={'headline':article['title'][:100 if settings['layout'] in template_library.LAYOUTS else 40].strip()}
+  elif reference and item['builtin']:
+   settings['editorial_text']=reference['sample']
+   settings['text_runs']=reference.get('sample_styles',{})
+   if sample_files:
+    settings['focus']=reference.get('sample_focus') or [{'y':0.05} if name=='belfry' else None for name in reference['sample_photos']]
+  else:
+   settings['editorial_text']={'eyebrow':'Your next story','headline':'Your title here','subhead':item['name'].split(' · ')[0],'caption':''}
+  if settings['layout'] in template_library.LAYOUTS:base,layer,geometry=template_library.render_layers(photos,'Your title here',site_url,settings)
+  elif settings['layout'] in editorial_templates.LAYOUTS:base,layer,geometry=editorial_templates.render_layers(photos[0],'Your title here',one('SELECT url FROM sites WHERE id=?',(site_id,))['url'],settings['ink'],settings['paper'],settings['layout'],settings['editorial_text'],second=photos[1] if len(photos)>1 else None)
+  else:base,layer,geometry=template_layers(photos[0],'Your title here',one('SELECT url FROM sites WHERE id=?',(site_id,))['url'],settings.get('style','custom'),settings['ink'],settings['paper'],settings['layout'],photos[1] if len(photos)>1 else None)
+  base.paste(layer,(geometry['position']['x'],geometry['position']['y']),layer)
+  base.thumbnail((270,480) if reference else (240,360))
+  output=io.BytesIO();base.save(output,'JPEG',quality=84);raw=output.getvalue()
+  if len(TEMPLATE_THUMBNAILS)>100:TEMPLATE_THUMBNAILS.clear()
+  TEMPLATE_THUMBNAILS[key]=raw
+  return raw
+ finally:
+  for photo in photos:photo.close()
+
+TEMPLATE_SOURCE_CACHE={}
+
+
+def template_preview_data(image, kind):
+ output=io.BytesIO()
+ if kind=='JPEG':
+  image=image.copy();image.thumbnail((820,1458),Image.Resampling.LANCZOS)
+  image.save(output,kind,quality=87)
+ else:
+  image.save(output,kind)
+ return 'data:image/'+kind.lower()+';base64,'+base64.b64encode(output.getvalue()).decode('ascii')
+
+
 def apply_template(data,preview=False):
  with LOCK:
   pin=one('SELECT * FROM pins WHERE id=?',(data['id'],));editable_pin(pin);protect_hosted_image_change(pin)
   try:previous=json.loads(pin.get('template_settings') or '{}')
   except ValueError:previous={}
+  interactive=preview and data.get('interactive') is True
+  if data.get('template_id') and (data['template_id']!=previous.get('template_id') or data.get('reset_template')):
+   item=design_template(str(data['template_id']),pin['site_id'])
+   data={'text_position':None,**item['settings'],'text_layers':item['settings'].get('text_layers',{}),**data}
   style=data.get('style',previous.get('style','forest'))
   if style not in (*TEMPLATE_PALETTES,'custom'):raise ValueError('Choose a template color preset')
   default=TEMPLATE_PALETTES.get(style,TEMPLATE_PALETTES['forest'])
@@ -900,49 +1019,113 @@ def apply_template(data,preview=False):
   if text_position is not None and (not isinstance(text_position,dict) or not all(type(text_position.get(key)) in (int,float) and math.isfinite(text_position[key]) for key in ('x','y'))):
    raise ValueError('Choose valid horizontal and vertical text positions')
   title=str(data.get('title',pin['title'])) if preview else pin['title']
-  link=public_url(str(data.get('link',pin['link']))) if preview else pin['link']
+  if preview:public_url(str(data.get('link',pin['link'])))
   if not title.strip() or len(title)>100:raise ValueError('Enter a title of 1–100 characters')
   layout=data.get('layout',previous.get('layout','classic'))
-  if layout not in ('classic','split',*editorial_templates.LAYOUTS):raise ValueError('Choose a template layout')
-  editorial_text=editorial_templates.validate_text(data.get('editorial_text',previous.get('editorial_text')),title) if layout in editorial_templates.LAYOUTS else None
+  if layout not in ('classic','split',*editorial_templates.LAYOUTS,*template_library.LAYOUTS):raise ValueError('Choose a template layout')
+  library=layout in template_library.LAYOUTS
+  reference=template_library.reference_spec(layout)
+  layered=bool(reference or interactive or 'text_runs' in data or 'text_layers' in data or previous.get('layered_text'))
+  schema=template_library.text_schema(layout)
+  copy=data.get('editorial_text',previous.get('editorial_text'))
+  if layered or library:
+   editorial_text=template_library.validate_text(copy,title,schema)
+  elif layout in editorial_templates.LAYOUTS:
+   editorial_text=editorial_templates.validate_text(copy,title)
+  else:editorial_text=None
+  site_url=one('SELECT url FROM sites WHERE id=?',(pin['site_id'],))['url']
+  options={key:data.get(key,previous.get(key,default)) for key,default in [('accent',ink),('motif','rules'),('typography',{})]}
+  if not isinstance(options['accent'],str) or not re.fullmatch(r'#[0-9a-fA-F]{6}',options['accent']):raise ValueError('Choose a valid accent color')
+  if library:options['typography'],options['motif']=template_library.validate_options(options)
+  if layered:
+   same_layout=layout==previous.get('layout')
+   options['text_layers']=template_library.reference_render.validate_text_layers(
+    data.get('text_layers',previous.get('text_layers',{}) if same_layout else {}),
+    [entry['id'] for entry in schema])
+   artwork_text={**editorial_text}
+   if any(entry['id']=='site_name' for entry in schema):
+    artwork_text['site_name']=template_library.reference_render.website_brand(site_url)
+   old_copy=previous.get('editorial_text') or {}
+   previous_runs={role:spans for role,spans in previous.get('text_runs',{}).items()
+                  if same_layout and role in artwork_text and old_copy.get(role)==artwork_text[role]}
+   if same_layout and 'site_name' in artwork_text and previous.get('site_brand')==artwork_text['site_name']:
+    if 'site_name' in previous.get('text_runs',{}):previous_runs['site_name']=previous['text_runs']['site_name']
+   options['text_runs']=template_library.reference_render.rich_text.validate_styles(
+    data.get('text_runs',previous_runs),artwork_text,template_library.reference_render.FONTS)
+   options['layered_text']=True
+   options['site_brand']=artwork_text.get('site_name','')
+  focus=data.get('photo_focus',{})
+  if not isinstance(focus,dict):raise ValueError('Choose valid photo focus settings')
+  focus={url:template_library.validate_focus(value) for url,value in focus.items()}
+  slot_focus=data.get('photo_slot_focus',[])
+  if not isinstance(slot_focus,list) or len(slot_focus)>3:raise ValueError('Choose valid photo slot settings')
+  slot_focus=[None if value is None else template_library.validate_focus(value) for value in slot_focus]
   photo_crops=data.get('photo_crops',{})
   if not isinstance(photo_crops,dict):raise ValueError('Choose valid photo crops')
   photo_crops={url:editorial_templates.validate_crop(crop) for url,crop in photo_crops.items()}
   old_sources=previous.get('sources',[])
   selected=data.get('photos')
   if selected is None:selected=[photo['url'] for photo in old_sources]
-  if not isinstance(selected,list) or len(selected)>2 or any(not isinstance(url,str) for url in selected):
-   raise ValueError('Choose up to two article photos')
+  max_photos=3 if library else 2
+  if not isinstance(selected,list) or len(selected)>max_photos or any(not isinstance(url,str) for url in selected):
+   raise ValueError('Choose up to '+str(max_photos)+' article photos')
   choices=None
   if not selected:
    choices=article_photo_choices(pin['article_id'])['photos']
    if not choices:raise ValueError('No article photos found. Refresh photos or choose another article.')
    selected=[choices[0]['url']]
   sources=[]
-  for url in selected[:2 if layout=='split' or layout in editorial_templates.DUO_LAYOUTS else 1]:
-   cached=next((photo for photo in old_sources if photo.get('url')==url),None)
+  count=template_library.photo_count(layout)
+  old_by_url={photo.get('url'):photo for photo in old_sources}
+  for index,url in enumerate(selected[:count]):
+   cached=old_sources[index] if index<len(old_sources) and old_sources[index].get('url')==url else old_by_url.get(url)
+   crop_focus=slot_focus[index] if index<len(slot_focus) and slot_focus[index] is not None else focus.get(url)
    if cached and re.fullmatch(r'[0-9a-f]{64}\.jpg',cached.get('file','')) and (ASSETS/cached['file']).is_file():
     chosen=dict(cached)
-    if url in photo_crops:chosen['crop']=photo_crops[url]
-    sources.append(chosen);continue
-   if choices is None:choices=article_photo_choices(pin['article_id'])['photos']
-   photo=next((photo for photo in choices if photo['url']==url),None)
-   if not photo:raise ValueError('Choose a photo from this Pin’s article. Refresh photos to reload its choices.')
-   chosen={'url':url,'file':image_save(http(public_media_url(url))),'alt':photo['alt']}
+   else:
+    if choices is None:choices=article_photo_choices(pin['article_id'])['photos']
+    photo=next((photo for photo in choices if photo['url']==url),None)
+    if not photo:raise ValueError('Choose a photo from this Pin’s article. Refresh photos to reload its choices.')
+    cache_key=(pin['article_id'],url);filename=TEMPLATE_SOURCE_CACHE.get(cache_key)
+    if not filename or not (ASSETS/filename).is_file():
+     filename=image_save(http(public_media_url(url)))
+     if len(TEMPLATE_SOURCE_CACHE)>=120:TEMPLATE_SOURCE_CACHE.pop(next(iter(TEMPLATE_SOURCE_CACHE)))
+     TEMPLATE_SOURCE_CACHE[cache_key]=filename
+    chosen={'url':url,'file':filename,'alt':photo['alt']}
    if url in photo_crops:chosen['crop']=photo_crops[url]
+   if crop_focus is not None:chosen['focus']=crop_focus
    sources.append(chosen)
   def source_photo(source):
    with Image.open(ASSETS/source['file']) as image:return editorial_templates.crop_photo(image.convert('RGB'),editorial_templates.validate_crop(source.get('crop')))
-  first=source_photo(sources[0]);second=source_photo(sources[1]) if len(sources)>1 else None
+  source_images=[source_photo(source) for source in sources]
+  first=source_images[0];second=source_images[1] if len(source_images)>1 else None
+  render_options={'layout':layout,'ink':ink,'paper':paper,'editorial_text':editorial_text,
+                  'focus':[source.get('focus') for source in sources],'interactive':interactive,**options}
+  render_url='' if layered and not reference else site_url
   try:
-   if layout in editorial_templates.LAYOUTS:base,layer,geometry=editorial_templates.render_layers(first,title,link,ink,paper,layout,editorial_text,text_position,second=second)
-   else:base,layer,geometry=template_layers(first,title,link,style,ink,paper,layout,second,text_position)
+   if library:
+    base,layer,geometry=template_library.render_layers(source_images,title,render_url,render_options,text_position)
+   elif layout in editorial_templates.LAYOUTS:
+    base,layer,geometry=editorial_templates.render_layers(first,title,render_url,ink,paper,layout,editorial_text,text_position,second=second)
+   else:
+    base,layer,geometry=template_layers(first,title,render_url,style,ink,paper,layout,second,text_position)
+   if layered and not reference:
+    base,layer,geometry=template_library.editable_legacy_layers(base,geometry,layout,editorial_text,render_options,site_url)
   finally:
-   first.close()
-   if second:second.close()
+   for image in source_images:image.close()
+  edit_layers=geometry.pop('edit_layers',[])
+  if interactive:
+   result={'base_data':template_preview_data(base,'JPEG'),**geometry}
+   if layered:
+    for entry in edit_layers:
+     entry['image']=template_preview_data(entry.pop('artwork'),'PNG')
+    result['layers']=edit_layers
+   else:
+    result['text_data']=template_preview_data(layer,'PNG')
+   return result
   if preview:return {'base_image':image_save(_jpeg_bytes(base)),'text_image':save_png(layer),**geometry}
   base.paste(layer,(geometry['position']['x'],geometry['position']['y']),layer);name=image_save(_jpeg_bytes(base))
-  settings=json.dumps({'style':style,'ink':ink.lower(),'paper':paper.lower(),'layout':layout,'sources':sources,'text_position':geometry['position'],'editorial_text':editorial_text,'photo_coverage':geometry.get('photo_coverage')})
+  settings=json.dumps({'style':style,'ink':ink.lower(),'paper':paper.lower(),'layout':layout,'sources':sources,'text_position':geometry.get('group_position',geometry['position']),'editorial_text':editorial_text,'photo_coverage':geometry.get('photo_coverage'),'template_id':data.get('template_id',previous.get('template_id','')),**options})
   attach_local_image(pin,(ASSETS/name).read_bytes(),settings);pin['error']=''
   with db() as c:
    fields=['image','image_webp','media_url','status','error','template_settings','manual_approved_at']
@@ -1094,6 +1277,79 @@ def media_cleanup_worker():
   except Exception as error:print('WordPress cleanup: '+str(error),flush=True)
   CLEANUP_WAKE.wait(2)
 
+def init_auto_reschedule(c):
+ c.execute("CREATE TABLE IF NOT EXISTS reschedule_events(id TEXT PRIMARY KEY,pin_id TEXT NOT NULL,site_id TEXT NOT NULL,from_at TEXT NOT NULL,to_at TEXT NOT NULL,changed_at TEXT NOT NULL,outcome TEXT NOT NULL,reason TEXT NOT NULL DEFAULT '')")
+ c.execute('CREATE INDEX IF NOT EXISTS reschedule_pin_history ON reschedule_events(pin_id,changed_at)')
+
+def auto_reschedule_state():
+ enabled={site['id']:bool(rows("SELECT value FROM settings WHERE key=? AND value='true'",('auto-reschedule:'+site['id'],))) for site in rows('SELECT id FROM sites')}
+ return {'enabled':enabled,'recent':rows("SELECT * FROM reschedule_events WHERE outcome='moved' ORDER BY changed_at DESC,rowid DESC LIMIT 20")}
+
+def reschedule_annotations(pins):
+ latest={}
+ for event in rows('SELECT * FROM reschedule_events ORDER BY changed_at,rowid'):latest[event['pin_id']]=event
+ for pin in pins:
+  event=latest.get(pin['id'])
+  pin['rescheduled_from']='';pin['rescheduled_at']='';pin['auto_reschedule_blocked']=''
+  if event and event['outcome']=='moved' and event['to_at']==pin['scheduled_at']:
+   pin['rescheduled_from']=event['from_at'];pin['rescheduled_at']=event['changed_at']
+  elif event and event['outcome']=='blocked' and event['from_at']==pin['scheduled_at']:pin['auto_reschedule_blocked']=event['reason']
+ return pins
+
+def reschedule_plan(site_id=None,now=None):
+ if site_id:one('SELECT id FROM sites WHERE id=?',(site_id,))
+ pins=rows('SELECT * FROM pins');protected={j['pin_id'] for j in approval_jobs() if j['status'] in ('queued','uploading')}
+ # Unknown upload outcomes also require a human review before dates can move.
+ protected.update(j['pin_id'] for j in approval_jobs() if j['status']=='uncertain')
+ for job in media_cleanup_jobs():
+  if job['status'] in ('queued','checking','deleting'):protected.update(job['pin_ids'])
+ return auto_reschedule.plan(pins,now or datetime.now(timezone.utc),canonical_pin_url,pin_rule_error,protected,sites={site_id} if site_id else None)
+
+def reschedule_overdue(site_id=None,now=None,require_enabled=True):
+ with LOCK:
+  enabled=auto_reschedule_state()['enabled']
+  sites=[site_id] if site_id else list(enabled)
+  sites=[site for site in sites if not require_enabled or enabled.get(site)]
+  result={'moves':[],'blocked':[]}
+  for site in sites:
+   planned=reschedule_plan(site,now);result['moves'].extend(planned['moves']);result['blocked'].extend(planned['blocked'])
+  changed=(now or datetime.now(timezone.utc)).isoformat()
+  with db() as c:
+   for move in result['moves']:
+    p=one('SELECT * FROM pins WHERE id=?',(move['id'],))
+    error='' if p['status']=='missed' or p.get('error','').startswith(('Time passed','Choose a future publish')) else p['error']
+    c.execute('UPDATE pins SET scheduled_at=?,schedule_timezone=?,status=?,error=? WHERE id=?',(move['to_at'],SCHEDULE_ZONE,move['status'],error,move['id']))
+    c.execute("INSERT INTO reschedule_events VALUES(?,?,?,?,?,?,?,?)",(uid(),move['id'],move['site_id'],move['from_at'],move['to_at'],changed,'moved',''))
+    c.execute("UPDATE approval_jobs SET status='cancelled',error='' WHERE pin_id=? AND status='failed' AND error IN ('Choose a future publish date and time','Choose a future publish time')",(move['id'],))
+   for item in result['blocked']:
+    latest=c.execute('SELECT from_at,outcome,reason FROM reschedule_events WHERE pin_id=? ORDER BY changed_at DESC,rowid DESC LIMIT 1',(item['id'],)).fetchone()
+    if not latest or tuple(latest)!=(item['from_at'],'blocked',item['reason']):c.execute('INSERT INTO reschedule_events VALUES(?,?,?,?,?,?,?,?)',(uid(),item['id'],item['site_id'],item['from_at'],'',changed,'blocked',item['reason']))
+  return result
+
+def set_auto_reschedule(data):
+ site=one('SELECT id FROM sites WHERE id=?',(data.get('site',''),))['id']
+ if type(data.get('enabled')) is not bool:raise ValueError('Choose whether automatic rescheduling is enabled')
+ with db() as c:c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('auto-reschedule:'+site,'true' if data['enabled'] else 'false'))
+ result=reschedule_overdue(site) if data['enabled'] else {'moves':[],'blocked':[]}
+ AUTO_RESCHEDULE_WAKE.set()
+ return {**result,'settings':auto_reschedule_state()}
+
+def auto_reschedule_worker():
+ while True:
+  AUTO_RESCHEDULE_WAKE.clear()
+  try:reschedule_overdue()
+  except Exception as error:print('Automatic rescheduling: '+str(error),flush=True)
+  AUTO_RESCHEDULE_WAKE.wait(60)
+
+def preserve_automatic_date(pin,data):
+ # An editor opened before the automatic move must not undo the new date when
+ # the user saves unrelated text. An explicitly changed date still wins.
+ if 'schedule_expected' not in data or data['schedule_expected']==pin['scheduled_at']:return False
+ expected=data['schedule_expected']
+ try:unchanged=data.get('scheduled_local')==parse_date(expected).astimezone(ZoneInfo(SCHEDULE_ZONE)).strftime('%Y-%m-%dT%H:%M')
+ except (ValueError,TypeError):return False
+ return unchanged and bool(rows("SELECT id FROM reschedule_events WHERE pin_id=? AND outcome='moved' AND to_at=?",(pin['id'],pin['scheduled_at'])))
+
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
  def send(self,data,kind='application/json',code=200,filename=None):
@@ -1115,7 +1371,10 @@ class Handler(BaseHTTPRequestHandler):
    if p.path=='/wordpress-connected':
     self.send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Return to Pin Studio</title><body style="font:18px system-ui;max-width:560px;margin:12vh auto;padding:24px;color:#23483c"><h1>Return to Pin Studio</h1><p>Your connection result is ready in the Pin Studio tab. You can close this window.</p><p><a href="'+BASE+'">Open Pin Studio</a></p><p>Connecting does not upload any images.</p></body></html>','text/html; charset=utf-8');return
    if p.path=='/api/state':
-    self.send({'csrf':CSRF,'app_version':'new-york-csv-7','schedule_timezone':SCHEDULE_ZONE,'sites':rows('SELECT * FROM sites'),'articles':article_state(),'pins':pin_state(),'approval_jobs':approval_jobs(),'cleanup_jobs':media_cleanup_jobs(),'removed_pins':rows("SELECT * FROM pins WHERE removed_at!='' ORDER BY removed_at DESC"),'seasons':rows('SELECT * FROM seasons ORDER BY name'),'batches':batch_state(),'wp_connected':{x['id']:bool(WP_CREDS.get(x['id'])) for x in rows('SELECT id FROM sites')},'wp_remembered':remembered_wordpress(),'wp_keychain_available':sys.platform=='darwin','wp_connection_errors':WP_CONNECTION_ERRORS,'connected':{s['id']:bool(token(s['id'])) for s in rows('SELECT id FROM sites')},'publishing':bool(rows("SELECT * FROM settings WHERE key='publishing' AND value='true'"))});return
+    self.send({'csrf':CSRF,'app_version':'pin-editor-6','template_text_roles':{layout:template_library.text_schema(layout) for layout in ('classic','split',*editorial_templates.LAYOUTS,*template_library.LAYOUTS)},'reference_layouts':[{"value":item['settings']['layout'],"label":item['name'],"slots":item['photo_count']} for item in template_library.BUILTINS],'schedule_timezone':SCHEDULE_ZONE,'sites':rows('SELECT * FROM sites'),'articles':article_state(),'pins':pin_state(),'approval_jobs':approval_jobs(),'cleanup_jobs':media_cleanup_jobs(),'auto_reschedule':auto_reschedule_state(),'removed_pins':rows("SELECT * FROM pins WHERE removed_at!='' ORDER BY removed_at DESC"),'seasons':rows('SELECT * FROM seasons ORDER BY name'),'batches':batch_state(),'wp_connected':{x['id']:bool(WP_CREDS.get(x['id'])) for x in rows('SELECT id FROM sites')},'wp_remembered':remembered_wordpress(),'wp_keychain_available':sys.platform=='darwin','wp_connection_errors':WP_CONNECTION_ERRORS,'connected':{s['id']:bool(token(s['id'])) for s in rows('SELECT id FROM sites')},'publishing':bool(rows("SELECT * FROM settings WHERE key='publishing' AND value='true'"))});return
+   if p.path=='/api/templates':self.send({'templates':design_templates(query.get('site',[''])[0])});return
+   if p.path=='/api/template-thumbnail':self.send(design_template_thumbnail(query.get('id',[''])[0],query.get('site',[''])[0],query.get('article',[''])[0]),'image/jpeg');return
+   if p.path=='/api/reschedule-preview':self.send(reschedule_plan(query.get('site',[''])[0]));return
    if p.path=='/api/wp-cleanup':self.send(media_cleanup_preview(query.get('site',[''])[0]));return
    if p.path=='/api/batch-csv':
     batch,content=batch_csv(query.get('id',[''])[0]);self.send(content,'text/csv; charset=utf-8',filename='pinterest-'+batch['id'][:12]+'.csv');return
@@ -1128,7 +1387,7 @@ class Handler(BaseHTTPRequestHandler):
    if p.path.startswith('/images/'):
     f=ASSETS/Path(p.path).name
     if f.is_file():self.send(f.read_bytes(),{'.webp':'image/webp','.png':'image/png'}.get(f.suffix,'image/jpeg'));return
-   assets={'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/style.css':('style.css','text/css')}
+   assets={'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/library.js':('library.js','text/javascript'),'/studio_editor.js':('studio_editor.js','text/javascript'),'/inline_text.js':('inline_text.js','text/javascript'),'/style.css':('style.css','text/css')}
    if p.path in assets:
     f,kind=assets[p.path];self.send((ROOT/'static'/f).read_bytes(),kind);return
    self.send({'error':'Not found'},code=404)
@@ -1158,6 +1417,8 @@ class Handler(BaseHTTPRequestHandler):
    elif path=='/api/wp-disconnect':result=disconnect_wordpress(a['site'])
    elif path=='/api/template-preview':result=apply_template(a,preview=True)
    elif path=='/api/template':result=apply_template(a)
+   elif path=='/api/template-save':result=save_design_template(a)
+   elif path=='/api/template-archive':result=archive_design_template(a)
    elif path=='/api/approval-queue':result=queue_approvals(a.get('ids'))
    elif path=='/api/approval-cancel':result=cancel_approval(a['id'])
    elif path=='/api/approve':result=approve_pin(a['id'],manual=True)
@@ -1171,6 +1432,8 @@ class Handler(BaseHTTPRequestHandler):
     try:result=boards(a['site'])
     except:TOKENS.pop(a['site'],None);raise ValueError('Pinterest could not validate this token. Check its permissions and access tier.')
    elif path=='/api/disconnect':TOKENS.pop(a['site'],None);result={'ok':True}
+   elif path=='/api/auto-reschedule':result=set_auto_reschedule(a)
+   elif path=='/api/reschedule-now':result=reschedule_overdue(a.get('site'))
    elif path=='/api/publishing':
     with db() as c:c.execute("INSERT OR REPLACE INTO settings VALUES('publishing',?)",('true' if a['enabled'] else 'false',))
     result={'ok':True}
@@ -1183,7 +1446,7 @@ class Handler(BaseHTTPRequestHandler):
      for k in ['title','description','alt_text','link','board_id','board_name','keywords','schedule_timezone','scheduled_at']:p[k]=str(a.get(k,p[k]))
      p['schedule_timezone']=SCHEDULE_ZONE
      if 'scheduled_local' in a:
-      p['scheduled_at']=parse_new_york_time(a['scheduled_local'],p['scheduled_at']) if a['scheduled_local'] else ''
+      if not preserve_automatic_date(p,a):p['scheduled_at']=parse_new_york_time(a['scheduled_local'],p['scheduled_at']) if a['scheduled_local'] else ''
      elif p['scheduled_at']:p['scheduled_at']=parse_date(p['scheduled_at']).isoformat()
      for k,lim in [('title',100),('description',500 if p.get('workflow')=='csv' else 800),('alt_text',500),('board_name',300),('keywords',2000)]:
       if len(p[k])>lim:raise ValueError(k+' is too long')
@@ -1199,9 +1462,10 @@ class Handler(BaseHTTPRequestHandler):
     with LOCK:
      with db() as c:
       guard_approval_job(p);guard_cleanup_job(p)
-      current=c.execute('SELECT status,removed_at FROM pins WHERE id=?',(p['id'],)).fetchone()
+      current=c.execute('SELECT * FROM pins WHERE id=?',(p['id'],)).fetchone()
+      if path=='/api/save' and preserve_automatic_date(dict(current),a):p['scheduled_at']=current['scheduled_at']
       if current['removed_at']:raise ValueError('Restore this Pin from Removed before editing it')
-      if current[0] in ('publishing','published','exported','uploaded'):raise ValueError('Pin is currently publishing or already published')
+      if current['status'] in ('publishing','published','exported','uploaded'):raise ValueError('Pin is currently publishing or already published')
       if p['status'] in ('ready','scheduled'):
        rule_error=pin_rule_error(p)
        if rule_error:raise ValueError(rule_error)
@@ -1212,6 +1476,6 @@ class Handler(BaseHTTPRequestHandler):
   except Exception as e:self.send({'error':str(e) if not isinstance(e,HTTPError) else 'The remote service rejected the request (HTTP '+str(e.code)+').'},code=400)
 
 if __name__=='__main__':
- init();restore_wordpress_connections();threading.Thread(target=worker,daemon=True).start();threading.Thread(target=approval_worker,daemon=True).start();threading.Thread(target=media_cleanup_worker,daemon=True).start()
+ init();restore_wordpress_connections();threading.Thread(target=worker,daemon=True).start();threading.Thread(target=approval_worker,daemon=True).start();threading.Thread(target=media_cleanup_worker,daemon=True).start();threading.Thread(target=auto_reschedule_worker,daemon=True).start()
  print(f'Pin Studio is running at {BASE}',flush=True)
  ThreadingHTTPServer(('127.0.0.1',PORT),Handler).serve_forever()

@@ -69,11 +69,17 @@ def render_layers(source,title,url,ink,paper,layout,editorial_text,text_position
     footer=(40,1400,960,1462) if layout=='editorial_hero' else (40,1408,960,1470)
     draw.rectangle(footer,fill=ink)
     brand=(urlparse(url).hostname or '').upper()
-    f=font('sans',28);bounds=draw.textbbox((0,0),brand,font=f);brand_width=bounds[2]-bounds[0]
-    brand_x=(1000-brand_width)//2
-    draw.text((brand_x,footer[1]+18-bounds[1]),brand,font=f,fill=paper)
-    draw.line((67,footer[1]+31,brand_x-28,footer[1]+31),fill=gold,width=2)
-    draw.line((brand_x+brand_width+28,footer[1]+31,933,footer[1]+31),fill=gold,width=2)
+    if brand:
+        f=font('sans',28);bounds=draw.textbbox((0,0),brand,font=f);brand_width=bounds[2]-bounds[0]
+        brand_x=(1000-brand_width)//2
+        draw.text((brand_x,footer[1]+18-bounds[1]),brand,font=f,fill=paper)
+        left_guide_end=brand_x-28
+        right_guide_start=brand_x+brand_width+28
+    else:
+        # Reserve the center for the separately rendered website text.
+        left_guide_end, right_guide_start = 180, 820
+    draw.line((67,footer[1]+31,left_guide_end,footer[1]+31),fill=gold,width=2)
+    draw.line((right_guide_start,footer[1]+31,933,footer[1]+31),fill=gold,width=2)
     layer=Image.new('RGBA',(880,440),(0,0,0,0));text_draw=ImageDraw.Draw(layer)
     centered(text_draw,text['eyebrow'],'italic',78,0,ink)
     centered(text_draw,text['headline'].upper(),'display',236,93,ink)

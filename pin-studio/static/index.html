@@ -1,8 +1,328 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Pin Studio · Your publishing workspace</title><link rel="stylesheet" href="/style.css"></head><body>
-<aside><a class="brand" href="/">✳ <span>Pin Studio<small>LOCAL WORKSPACE</small></span></a><label class="site-label">WEBSITE<select id="site"></select></label><nav><button data-view="queue" class="active">◫ &nbsp; Pin library <span id="nav-count"></span></button><button data-view="articles">▤ &nbsp; Articles</button><button data-view="bulk">⇧ &nbsp; Bulk upload</button><button data-view="seasons">❋ &nbsp; Seasons</button><button data-view="calendar">▦ &nbsp; Schedule</button><button data-view="settings">⚙ &nbsp; Connections</button></nav><div class="sidebar-bottom"><span class="local-dot"></span> Stored on your Mac<p>Your ideas, ready for their next audience.</p><a href="/api/export" download="pins.csv">Back up library as CSV</a></div></aside>
+<aside><a class="brand" href="/">✳ <span>Pin Studio<small>LOCAL WORKSPACE</small></span></a><label class="site-label">WEBSITE<select id="site"></select></label><nav><button data-view="queue" class="active">◫ &nbsp; Pin library <span id="nav-count"></span></button><button data-view="templates">▧ &nbsp; Template library</button><button data-view="articles">▤ &nbsp; Articles</button><button data-view="bulk">⇧ &nbsp; Bulk upload</button><button data-view="seasons">❋ &nbsp; Seasons</button><button data-view="calendar">▦ &nbsp; Schedule</button><button data-view="settings">⚙ &nbsp; Connections</button></nav><div class="sidebar-bottom"><span class="local-dot"></span> Stored on your Mac<p>Your ideas, ready for their next audience.</p><a href="/api/export" download="pins.csv">Back up library as CSV</a></div></aside>
 <main><header><div><div class="eyebrow">YOUR CONTENT, IN MOTION</div><h1 id="heading">Pin library</h1><p id="subtitle">Create something worth saving.</p></div><div class="header-actions"><span id="connection" class="pill">Not connected</span><button type="button" id="wp-cleanup">Clean up WordPress</button><button class="primary" id="new-pin">＋ Create a pin</button></div></header>
 <div id="workspace-banner"></div><section class="stats" id="stats"></section><section id="toolbar"><div class="tabs"><button data-filter="all" class="selected">All pins</button><button data-filter="draft">Needs approval</button><button data-filter="ready">Approved</button><button data-filter="exported">Exported</button><button data-filter="uploaded">Uploaded</button><button data-filter="scheduled">API scheduled</button><button data-filter="published">Published</button><button data-filter="attention">Needs attention</button><button data-filter="removed">Removed</button></div><select id="article-filter" aria-label="Filter articles" hidden><option value="all">All articles</option><option value="allowed">Without annual limit</option><option value="seasonal">Seasonal articles</option><option value="limited">Limited (2–3 Pins/year)</option></select><input id="search" type="search" placeholder="Search your pins…" aria-label="Search pins"></section><section id="approval-controls" class="approval-controls" aria-label="Approve multiple Pins" hidden></section><div id="content" aria-live="polite"><div class="empty"><h2>Opening your workspace…</h2><p>Loading your articles and pins.</p></div></div><footer>PIN STUDIO <span>CSV bulk upload · v1</span></footer></main>
-<dialog id="editor" aria-labelledby="editor-title"><form id="pin-form"><div class="dialog-header"><div class="eyebrow">PIN DETAILS</div><button type="button" class="close" aria-label="Close dialog" data-close>✕</button><h2 id="editor-title">Edit your pin</h2><div id="editor-status"></div></div><div class="editor-body"><div><div id="preview" class="preview"></div><div class="text-move-actions"><button type="button" id="move-title" hidden>Move title</button><button type="button" id="center-title" hidden>Center title</button></div><div id="text-position-controls" hidden><p class="hint">Drag the title in the preview, or use arrow keys when it is selected. Save draft, Apply changes or Approve to keep the position.</p><div class="text-position-inputs"><label>Horizontal (%)<input type="number" id="title-x" min="0" max="100" step="0.1"></label><label>Vertical (%)<input type="number" id="title-y" min="0" max="100" step="0.1"></label></div></div><div id="editor-rule-notice" class="hint"></div><label class="upload">Replace image<input type="file" id="upload" accept="image/*"></label><fieldset id="template-tools"><legend>Template colors &amp; photos</legend><p class="hint">Choose colors and photos from this article, then apply them to rebuild the template.</p><label>Layout<select id="template-layout"><option value="classic">Photo above title</option><option value="split">Two photos with title in the middle</option><option value="editorial_hero">Editorial · photo first</option><option value="editorial_masthead">Editorial · title first</option><option value="editorial_photo_hero">Large photo · title below (72%)</option><option value="editorial_photo_masthead">Large photo · title above (72%)</option><option value="editorial_photo_duo">Two photos · title between (72%)</option></select></label><div id="editorial-text-fields" hidden><label>Small heading<input id="editorial-eyebrow" maxlength="80" placeholder="Caramel"></label><label>Display headline<input id="editorial-headline" maxlength="40" placeholder="FLAN"></label><label>Subtitle<input id="editorial-subhead" maxlength="80" placeholder="Smooth &amp; creamy custard"></label><label>Short caption<input id="editorial-caption" maxlength="100"></label></div><label>Color preset<select id="template-style"><option value="forest">Forest green</option><option value="berry">Berry pink</option><option value="midnight">Midnight blue</option><option value="terracotta">Terracotta</option><option value="gold">Warm gold</option><option value="plum">Plum</option><option value="custom">Custom colors</option></select></label><div class="template-color-inputs"><label>Text &amp; accents<input id="template-ink" type="color" value="#153e35"></label><label>Background<input id="template-paper" type="color" value="#eff6ef"></label></div><div class="template-photo-heading"><strong>Photos from this article</strong><button type="button" id="refresh-template-photos">Refresh photos</button></div><label id="template-photo-slot-field" hidden>Choose photo for<select id="template-photo-slot"><option value="0">Top photo</option><option value="1">Bottom photo</option></select></label><p id="template-photo-status" class="hint" role="status" aria-live="polite"></p><div id="template-photo-options" class="template-photo-options" aria-label="Article photo choices"></div><p class="hint" id="template-photo-selection"></p><button type="button" id="generate">Create template</button></fieldset><div id="csv-image-tools"><p id="image-hosting-status" class="hosting-status" role="status"></p><p id="wp-connection-status" class="hint"></p><p id="image-replace-hint" class="hint"></p><div class="image-host-actions"><button type="button" id="wp-connect-editor">Connect WordPress</button><button type="button" id="wp-upload">Upload image to WordPress</button><button type="button" id="wp-remove-image" hidden>Remove public upload</button><a id="download-design" class="button-link" hidden download>Download WebP</a></div><p class="hint">Click Approve to upload this design to WordPress and mark the Pin Approved. Saving a draft and connecting WordPress keep your artwork local.</p><label>Public image URL<input id="media_url" type="url" placeholder="https://your-blog.com/image.jpg"></label><div class="image-host-actions"><button type="button" id="use-media">Use this URL</button></div><small class="hint">An uploaded image is public. Keep it online through publication. You can remove an unused upload here.</small></div><small class="hint">Template changes stay local until you click Approve. Your title, description, board and publish time are kept.</small></div><div class="fields"><input type="hidden" id="pin-id"><label>Pinterest title <small class="counter" id="title-count"></small><input id="title" maxlength="100" required></label><label>Description<small class="counter" id="description-count"></small><textarea id="description" maxlength="800" rows="4"></textarea></label><label>Destination URL<input id="link" type="url" required></label><label>Alt text<small class="counter" id="alt_text-count"></small><textarea id="alt_text" maxlength="500" rows="2" placeholder="Describe what is visible in the image"></textarea></label><label id="board-id-field">Board ID<input id="board_id" list="boards" placeholder="Connect Pinterest to load your boards"><datalist id="boards"></datalist></label><label id="board-name-field">Pinterest board name<input id="board_name" placeholder="Exactly as it appears in Pinterest"></label><label id="keywords-field">Keywords<input id="keywords" maxlength="2000" placeholder="Optional, comma-separated"></label><label>Publish time (New York) <input id="scheduled_at" type="datetime-local"></label><small class="hint" id="timezone"></small><p id="pin-error" class="error" role="alert"></p><div id="readiness" class="readiness"></div></div></div><div class="dialog-footer"><button type="button" data-close>Cancel</button><button type="button" id="convert-csv" hidden>Switch to CSV</button><button type="button" id="return-draft">Return to draft</button><button type="submit" id="save-draft">Save draft</button><button type="button" class="primary" id="approve">Approve</button></div></form></dialog>
+<dialog id="editor" aria-labelledby="editor-title">
+  <form id="pin-form">
+    <div class="editor-header">
+      <div class="editor-heading">
+        <h2 id="editor-title">Edit your Pin</h2>
+        <div id="editor-status"></div>
+      </div>
+      <button type="button" class="editor-close" aria-label="Close Pin editor" data-close>✕</button>
+    </div>
+
+    <div class="editor-body">
+      <section class="editor-canvas" aria-label="Pin canvas">
+        <div class="editor-canvas-toolbar">
+          <strong>Canvas</strong>
+          <div class="editor-canvas-actions">
+            <label for="canvas-zoom">Zoom</label>
+            <select id="canvas-zoom">
+              <option value="0.75">75%</option>
+              <option value="1" selected>Fit</option>
+              <option value="1.25">125%</option>
+              <option value="1.5">150%</option>
+              <option value="2">200%</option>
+            </select>
+            <button type="button" id="preview-design">Preview design</button>
+          </div>
+        </div>
+        <div class="editor-canvas-scroll">
+          <div class="editor-canvas-board">
+            <div id="preview" class="preview"></div>
+          </div>
+        </div>
+        <p id="editor-live-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <div class="editor-inspector" aria-label="Pin editor controls">
+        <div class="editor-tabs" role="tablist" aria-label="Edit Pin">
+          <button type="button" id="editor-tab-design" data-editor-tab="design" role="tab" aria-selected="true" aria-controls="editor-panel-design">Design</button>
+          <button type="button" id="editor-tab-text" data-editor-tab="text" role="tab" aria-selected="false" aria-controls="editor-panel-text" tabindex="-1">Text</button>
+          <button type="button" id="editor-tab-photos" data-editor-tab="photos" role="tab" aria-selected="false" aria-controls="editor-panel-photos" tabindex="-1">Photos</button>
+          <button type="button" id="editor-tab-details" data-editor-tab="details" role="tab" aria-selected="false" aria-controls="editor-panel-details" tabindex="-1">Pin details</button>
+        </div>
+        <div class="editor-inspector-body">
+          <fieldset id="template-tools">
+            <legend class="editor-visually-hidden">Editable design</legend>
+
+            <section id="editor-panel-design" class="editor-section" data-editor-panel="design" role="tabpanel" aria-labelledby="editor-tab-design">
+              <div class="editor-control-group">
+                <h3>Template</h3>
+                <div class="template-library-actions">
+                  <button type="button" id="browse-templates">Choose template</button>
+                  <button type="button" id="save-as-template">Save as template</button>
+                </div>
+                <p id="chosen-template-name" class="hint"></p>
+                <label>Layout
+                  <select id="template-layout">
+                    <optgroup id="reference-layout-options" label="Reference designs"></optgroup>
+                    <optgroup label="Photo-led layouts">
+                      <option value="library_hero">Large photo · title below</option>
+                      <option value="library_masthead">Large photo · title above</option>
+                      <option value="library_duo">Two wide photos · title between</option>
+                      <option value="library_upper_pair">Two upper details · wide lower photo</option>
+                      <option value="library_lower_pair">Wide upper photo · two lower details</option>
+                      <option value="library_arches">Two arched photographs</option>
+                      <option value="library_circle">Large photo · circular detail</option>
+                    </optgroup>
+                    <optgroup label="Earlier layouts">
+                      <option value="classic">Photo above title</option>
+                      <option value="split">Two photos with title in the middle</option>
+                      <option value="editorial_hero">Editorial · photo first</option>
+                      <option value="editorial_masthead">Editorial · title first</option>
+                      <option value="editorial_photo_hero">Large photo · title below (72%)</option>
+                      <option value="editorial_photo_masthead">Large photo · title above (72%)</option>
+                      <option value="editorial_photo_duo">Two photos · title between (72%)</option>
+                    </optgroup>
+                  </select>
+                </label>
+              </div>
+
+              <div class="editor-control-group">
+                <h3>Colors &amp; appearance</h3>
+                <label>Color preset
+                  <select id="template-style">
+                    <option value="forest">Forest green</option>
+                    <option value="berry">Berry pink</option>
+                    <option value="midnight">Midnight blue</option>
+                    <option value="terracotta">Terracotta</option>
+                    <option value="gold">Warm gold</option>
+                    <option value="plum">Plum</option>
+                    <option value="custom">Custom colors</option>
+                  </select>
+                </label>
+                <div class="template-color-inputs">
+                  <label>Text<input id="template-ink" type="color" value="#153e35"></label>
+                  <label>Background<input id="template-paper" type="color" value="#eff6ef"></label>
+                </div>
+                <div id="library-design-controls" hidden>
+                  <label>Accent color<input id="library-accent" type="color" value="#aa6937"></label>
+                  <label id="library-motif-field">Decorations
+                    <select id="library-motif">
+                      <option value="rules">Fine rules</option>
+                      <option value="brush">Bold rules</option>
+                      <option value="leaves">Leaf accents</option>
+                      <option value="label">Framed label</option>
+                    </select>
+                  </label>
+                  <div class="editor-input-pair">
+                    <label>Overall font style
+                      <select id="library-font">
+                        <option value="reference">Template fonts</option>
+                        <option value="editorial">Editorial serif</option>
+                        <option value="classic">Classic serif</option>
+                        <option value="modern">Clean sans serif</option>
+                      </select>
+                    </label>
+                    <label>Overall alignment
+                      <select id="library-align">
+                        <option value="reference">Template alignment</option>
+                        <option value="center">Centered</option>
+                        <option value="left">Left</option>
+                        <option value="right">Right</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label>Overall text size <output id="library-size-label">100%</output>
+                    <input id="library-size" type="range" min="70" max="130" step="5" value="100">
+                  </label>
+                  <label class="check-label"><input id="library-uppercase" type="checkbox">Uppercase headline</label>
+                </div>
+              </div>
+              <button type="button" id="generate">Apply design</button>
+            </section>
+
+            <section id="editor-panel-text" class="editor-section" data-editor-panel="text" role="tabpanel" aria-labelledby="editor-tab-text" hidden>
+              <div id="editorial-text-fields" class="editor-control-group" hidden>
+                <h3>Words on the Pin</h3>
+                <label id="inline-location-picker" hidden>Text location
+                  <select id="layer-role">
+                    <option value="eyebrow">Small heading</option>
+                    <option value="headline" selected>Display headline</option>
+                    <option value="subhead">Subtitle</option>
+                    <option value="caption">Short caption</option>
+                  </select>
+                </label>
+                <div id="inline-editor" hidden>
+                  <label for="inline-copy" id="inline-copy-label">Text</label>
+                  <textarea id="inline-copy" rows="3" aria-describedby="inline-copy-hint"></textarea>
+                  <p class="hint" id="inline-copy-hint">Press Enter for a new line. Select characters to format them.</p>
+                  <fieldset id="inline-tools" disabled>
+                    <legend>Selected text</legend>
+                    <div class="inline-format-fields">
+                      <label>Font<select id="inline-font"></select></label>
+                      <label>Size (%)
+                        <input id="inline-size" type="number" inputmode="numeric" min="50" max="180" step="1" value="100">
+                      </label>
+                      <label>Color<input id="inline-color" type="color" value="#153e35"></label>
+                    </div>
+                    <div class="inline-format-actions">
+                      <button type="button" id="inline-bold" aria-pressed="false">Bold</button>
+                      <button type="button" id="inline-italic" aria-pressed="false">Italic</button>
+                      <button type="button" id="inline-clear">Clear formatting</button>
+                    </div>
+                  </fieldset>
+                  <div class="inline-selection-status">
+                    <small id="inline-selection-status" aria-live="polite"></small>
+                    <span id="inline-selection-sample" aria-hidden="true" hidden></span>
+                  </div>
+                </div>
+                <div id="editor-source-copy">
+                  <label>Small heading<textarea id="editorial-eyebrow" maxlength="80" rows="2"></textarea></label>
+                  <label>Display headline<textarea id="editorial-headline" maxlength="40" rows="2"></textarea></label>
+                  <label>Subtitle<textarea id="editorial-subhead" maxlength="80" rows="2"></textarea></label>
+                  <label>Short caption<textarea id="editorial-caption" maxlength="100" rows="2"></textarea></label>
+                </div>
+              </div>
+              <div id="layer-controls" class="editor-control-group" hidden>
+                <div class="editor-control-heading">
+                  <h3>Whole text box</h3>
+                  <button type="button" id="layer-reset" class="editor-compact">Reset box</button>
+                </div>
+                <div class="editor-input-pair">
+                  <label>Typeface
+                    <select id="layer-font">
+                      <option value="reference">Template font</option>
+                      <option value="display">Display serif</option>
+                      <option value="bold">Bold serif</option>
+                      <option value="serif">Classic serif</option>
+                      <option value="italic">Italic serif</option>
+                      <option value="sans">Sans serif bold</option>
+                      <option value="sans_light">Sans serif</option>
+                      <option value="script">Script</option>
+                      <option value="bodoni">Bodoni bold</option>
+                      <option value="bodoni_italic">Bodoni italic</option>
+                      <option value="times_bold">Times bold</option>
+                      <option value="script_heavy">Brush script</option>
+                    </select>
+                  </label>
+                  <label>Alignment
+                    <select id="layer-alignment">
+                      <option value="reference">Template alignment</option>
+                      <option value="left">Left</option>
+                      <option value="center">Centered</option>
+                      <option value="right">Right</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="editor-input-pair editor-layer-size-color">
+                  <label>Size <output id="layer-size-output">100%</output>
+                    <input type="range" id="layer-size" min="50" max="180" step="5" value="100">
+                  </label>
+                  <label>Color<input type="color" id="layer-color" value="#153e35"></label>
+                </div>
+                <div class="editor-input-pair">
+                  <label>Horizontal offset (px)<input type="number" id="layer-x" min="-1000" max="1000" step="1" value="0"></label>
+                  <label>Vertical offset (px)<input type="number" id="layer-y" min="-1778" max="1778" step="1" value="0"></label>
+                </div>
+              </div>
+              <div class="editor-control-group">
+                <div class="text-move-actions">
+                  <button type="button" id="move-title" hidden>Move title group</button>
+                  <button type="button" id="center-title" hidden>Reset group position</button>
+                </div>
+                <div id="text-position-controls" hidden>
+                  <p class="hint">Drag the title group in the preview or move it with the arrow keys.</p>
+                  <div class="text-position-inputs">
+                    <label>Group horizontal (%)<input type="number" id="title-x" min="0" max="100" step="0.1"></label>
+                    <label>Group vertical (%)<input type="number" id="title-y" min="0" max="100" step="0.1"></label>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section id="editor-panel-photos" class="editor-section" data-editor-panel="photos" role="tabpanel" aria-labelledby="editor-tab-photos" hidden>
+              <div class="editor-control-group">
+                <div class="template-photo-heading">
+                  <h3>Article photos</h3>
+                  <button type="button" id="refresh-template-photos" class="editor-compact">Refresh photos</button>
+                </div>
+                <label id="template-photo-slot-field" hidden>Photo slot
+                  <select id="template-photo-slot">
+                    <option value="0">Top photo</option>
+                    <option value="1">Bottom photo</option>
+                  </select>
+                </label>
+                <p id="template-photo-status" class="hint" role="status" aria-live="polite"></p>
+                <div id="template-photo-options" class="template-photo-options" aria-label="Article photo choices"></div>
+                <p id="template-photo-selection" class="hint"></p>
+                <button type="button" id="photo-swap" class="editor-compact" hidden>Swap with next slot</button>
+              </div>
+              <div id="library-photo-focus" class="editor-control-group" hidden>
+                <div class="editor-control-heading">
+                  <h3>Crop selected photo</h3>
+                  <button type="button" id="photo-reset" class="editor-compact">Reset crop</button>
+                </div>
+                <p class="hint">Drag the canvas to adjust the selected photo’s framing.</p>
+                <label>Horizontal focus<input id="photo-focus-x" type="range" min="0" max="100" value="50"></label>
+                <label>Vertical focus<input id="photo-focus-y" type="range" min="0" max="100" value="50"></label>
+                <label>Zoom <output id="photo-zoom-label">100%</output>
+                  <input id="photo-zoom" type="range" min="100" max="250" value="100">
+                </label>
+              </div>
+            </section>
+          </fieldset>
+
+          <section id="editor-panel-details" class="editor-section fields" data-editor-panel="details" role="tabpanel" aria-labelledby="editor-tab-details" hidden>
+            <input type="hidden" id="pin-id">
+            <div class="editor-control-group">
+              <h3>Pinterest listing</h3>
+              <label>Pinterest title <small class="counter" id="title-count"></small><input id="title" maxlength="100" required></label>
+              <label>Description <small class="counter" id="description-count"></small><textarea id="description" maxlength="800" rows="4"></textarea></label>
+              <label>Destination URL<input id="link" type="url" required></label>
+              <label>Alt text <small class="counter" id="alt_text-count"></small>
+                <textarea id="alt_text" maxlength="500" rows="2" placeholder="Describe the finished Pin"></textarea>
+              </label>
+            </div>
+
+            <div class="editor-control-group">
+              <h3>Publishing</h3>
+              <label id="board-id-field">Board ID<input id="board_id" list="boards" placeholder="Connect Pinterest to load your boards"><datalist id="boards"></datalist></label>
+              <label id="board-name-field">Pinterest board name<input id="board_name" placeholder="Exactly as it appears in Pinterest"></label>
+              <label id="keywords-field">Keywords<input id="keywords" maxlength="2000" placeholder="Optional, comma-separated"></label>
+              <label>Publish time (New York)<input id="scheduled_at" type="datetime-local"></label>
+              <small class="hint" id="timezone"></small>
+              <div id="readiness" class="readiness"></div>
+              <div id="editor-rule-notice" class="hint"></div>
+            </div>
+
+            <div class="editor-control-group">
+              <h3>Finished artwork</h3>
+              <label class="upload">Upload finished image<input type="file" id="upload" accept="image/*"></label>
+              <div id="csv-image-tools">
+                <p id="image-hosting-status" class="hosting-status" role="status"></p>
+                <p id="wp-connection-status" class="hint"></p>
+                <p id="image-replace-hint" class="hint"></p>
+                <div class="image-host-actions">
+                  <button type="button" id="wp-connect-editor">Connect WordPress</button>
+                  <button type="button" id="wp-upload">Upload image to WordPress</button>
+                  <button type="button" id="wp-remove-image" hidden>Remove public upload</button>
+                  <a id="download-design" class="button-link" hidden download>Download WebP</a>
+                </div>
+                <label>Public image URL<input id="media_url" type="url" placeholder="https://your-blog.com/image.jpg"></label>
+                <div class="image-host-actions"><button type="button" id="use-media">Use this URL</button></div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <div class="editor-footer">
+      <p id="pin-error" class="error" role="alert"></p>
+      <div class="dialog-footer">
+        <button type="button" data-close>Cancel</button>
+        <button type="button" id="convert-csv" hidden>Switch to CSV</button>
+        <button type="button" id="return-draft">Return to draft</button>
+        <button type="submit" id="save-draft">Save draft</button>
+        <button type="button" class="primary" id="approve">Approve</button>
+      </div>
+    </div>
+  </form>
+</dialog>
 <dialog id="wp-connect-dialog" aria-labelledby="wp-connect-heading"><form id="wp-connect-form"><button type="button" class="close" aria-label="Close connection setup" data-close>✕</button><div class="eyebrow">ONE-TIME SETUP</div><h2 id="wp-connect-heading">Connect WordPress</h2><p id="wp-connect-site"></p><p>Approve Pin Studio on your WordPress site. The connection returns here automatically; no password copying is needed.</p><label id="wp-remember-label" class="check-label"><input id="wp-remember" type="checkbox" checked>Remember securely in macOS Keychain</label><button type="button" class="primary" id="wp-setup-link">Connect with WordPress ↗</button><a id="wp-auth-continue" class="button-link" target="_blank" rel="noreferrer" hidden>Continue to WordPress ↗</a><p id="wp-auth-status" role="status" aria-live="polite"></p><p class="hint">Connecting does not upload anything. Once connected, click Approve to upload and approve your Pin.</p><details id="wp-manual-connection"><summary>Connect manually with an application password</summary><p class="hint">Paste an application password generated by WordPress, not your usual login password. <a id="wp-profile-link" target="_blank" rel="noreferrer">Manage application passwords ↗</a>.</p><label>WordPress username<input id="wp-user" autocomplete="username"></label><label>Application password<input id="wp-password" type="password" autocomplete="off" placeholder="Generated application password"></label><button type="submit">Connect using application password</button></details><p id="wp-connect-error" class="error" role="alert"></p><div class="dialog-footer"><button type="button" data-close>Cancel</button></div></form></dialog>
 <dialog id="article-rules" aria-labelledby="rules-heading"><form id="article-rules-form"><button type="button" class="close" aria-label="Close dialog" data-close>✕</button><div class="eyebrow">PINTEREST PUBLISHING RULES</div><h2 id="rules-heading">Article rules</h2><p id="rules-article-title"></p><input type="hidden" id="rules-article-id"><label class="check-label"><input type="checkbox" id="article-limited">Limited: Pin this URL only 2–3 times per year</label><label id="article-annual-limit-field" hidden>Pins per year<select id="article-annual-limit"><option value="3">3 Pins per year</option><option value="2">2 Pins per year</option></select></label><p class="hint" id="article-limit-usage"></p><p class="hint">The limit resets each New York calendar year. Approved, scheduled, exported and published Pins count toward it. Unapproved drafts do not reserve a place.</p><fieldset><legend>Season tags</legend><div id="article-season-choices"></div></fieldset><p class="hint">No tags means year-round. With multiple tags, the publish date must fall inside at least one range. Start and end dates are inclusive.</p><p class="hint">Rules are checked before approval and export. Already uploaded Pins must be cancelled or edited in Pinterest.</p><div class="dialog-footer"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save article rules</button></div></form></dialog><dialog id="import-dialog"><div class="dialog-header"><button class="close" aria-label="Close dialog" data-close>✕</button><div class="eyebrow">START WITH A STORY</div><h2>Import your articles</h2></div><form id="import-form"><label>Article URL<input id="article-url" type="url" placeholder="https://your-blog.com/your-article/" required></label><button class="primary">Import article</button></form><hr><h3>Import from WordPress</h3><p>Bring in every published article with one click. Articles already in your library will be refreshed, without duplicates.</p><button class="primary" id="import-all">Import all WordPress articles</button><div id="bulk-progress" class="bulk-progress" hidden><progress id="import-progress" aria-label="Article import progress"></progress><p id="import-status" role="status" aria-live="polite"></p><button type="button" id="stop-import">Stop after this page</button></div><p id="import-result" role="status" aria-live="polite"></p><details class="manual-import"><summary>Import just one page instead</summary><div class="inline"><label>Page<input type="number" id="wp-page" value="1" min="1"></label><button id="import-wp">Import one page (30 articles)</button></div></details></dialog>
-<dialog id="create-dialog"><div class="dialog-header"><button class="close" aria-label="Close dialog" data-close>✕</button><div class="eyebrow">A NEW IDEA</div><h2>Choose an article</h2></div><input type="search" id="article-search" placeholder="Find an article…" aria-label="Find an article"><div id="article-choices"></div><button id="import-from-create">Import an article</button></dialog><dialog id="wp-cleanup-dialog" aria-labelledby="wp-cleanup-title"><div class="dialog-header"><div class="eyebrow">FREE WORDPRESS STORAGE</div><button type="button" class="close" aria-label="Close cleanup" data-close>✕</button><h2 id="wp-cleanup-title">Clean up WordPress</h2><p class="hint">Remove Pin Studio images after their Pins have published. Your local designs and publication history stay saved. Deletion from WordPress is permanent.</p></div><div class="cleanup-body"><p id="wp-cleanup-summary" class="hint"></p><div class="cleanup-buttons"><button type="button" id="wp-cleanup-all">Select all (up to 200)</button><button type="button" id="wp-cleanup-clear">Clear</button><button type="button" id="wp-cleanup-refresh">Refresh list</button><button type="button" id="wp-cleanup-connect" hidden>Connect WordPress</button></div><div id="wp-cleanup-list"></div><label class="check-label" id="wp-cleanup-confirmation" hidden><input type="checkbox" id="wp-cleanup-published"><span>I’ve checked that the selected CSV Pins have published on Pinterest.</span></label><p class="hint">Only uploads recorded by Pin Studio are listed. Images needed by drafts, future Pins or unfinished CSV batches stay online. Each image is checked in WordPress before removal.</p><p id="wp-cleanup-error" class="error" role="alert"></p><button type="button" id="wp-cleanup-delete" class="cleanup-delete" disabled>Permanently remove images from WordPress</button><div id="wp-cleanup-progress" role="status" aria-live="polite"></div></div></dialog><div id="toast" role="status" aria-live="polite"></div><script src="/app.js"></script></body></html>
+<dialog id="create-dialog"><div class="dialog-header"><button class="close" aria-label="Close dialog" data-close>✕</button><div class="eyebrow">A NEW IDEA</div><h2>Choose an article</h2></div><input type="search" id="article-search" placeholder="Find an article…" aria-label="Find an article"><div id="article-choices"></div><button id="import-from-create">Import an article</button></dialog><dialog id="wp-cleanup-dialog" aria-labelledby="wp-cleanup-title"><div class="dialog-header"><div class="eyebrow">FREE WORDPRESS STORAGE</div><button type="button" class="close" aria-label="Close cleanup" data-close>✕</button><h2 id="wp-cleanup-title">Clean up WordPress</h2><p class="hint">Remove Pin Studio images after their Pins have published. Your local designs and publication history stay saved. Deletion from WordPress is permanent.</p></div><div class="cleanup-body"><p id="wp-cleanup-summary" class="hint"></p><div class="cleanup-buttons"><button type="button" id="wp-cleanup-all">Select all (up to 200)</button><button type="button" id="wp-cleanup-clear">Clear</button><button type="button" id="wp-cleanup-refresh">Refresh list</button><button type="button" id="wp-cleanup-connect" hidden>Connect WordPress</button></div><div id="wp-cleanup-list"></div><label class="check-label" id="wp-cleanup-confirmation" hidden><input type="checkbox" id="wp-cleanup-published"><span>I’ve checked that the selected CSV Pins have published on Pinterest.</span></label><p class="hint">Only uploads recorded by Pin Studio are listed. Images needed by drafts, future Pins or unfinished CSV batches stay online. Each image is checked in WordPress before removal.</p><p id="wp-cleanup-error" class="error" role="alert"></p><button type="button" id="wp-cleanup-delete" class="cleanup-delete" disabled>Permanently remove images from WordPress</button><div id="wp-cleanup-progress" role="status" aria-live="polite"></div></div></dialog><dialog id="template-picker" aria-labelledby="template-picker-title"><div class="dialog-header"><button type="button" class="close" aria-label="Close template library" data-close>✕</button><div class="eyebrow">MAKE IT YOUR OWN</div><h2 id="template-picker-title">Choose a template</h2><p>Choose a layout, then edit its words, colors and article photos.</p></div><div class="library-dialog-body"><label>Show<select id="template-picker-filter"><option value="all">All templates</option><option value="food">Food &amp; recipes</option><option value="travel">Travel &amp; destinations</option><option value="saved">My saved templates</option></select></label><div id="template-picker-grid" class="template-library-grid"></div></div></dialog>
+<dialog id="template-save-dialog" aria-labelledby="template-save-heading"><form id="template-save-form"><div class="dialog-header"><button type="button" class="close" aria-label="Close save template" data-close>✕</button><div class="eyebrow">YOUR REUSABLE COLLECTION</div><h2 id="template-save-heading">Save as a template</h2></div><div class="library-dialog-body"><label>Template name<input id="template-save-name" maxlength="80" required placeholder="My favorite recipe layout"></label><label>Category<select id="template-save-category"><option value="food">Food &amp; recipes</option><option value="travel">Travel &amp; destinations</option><option value="general">General</option></select></label><label>When to use it<textarea id="template-save-description" maxlength="200" rows="2" placeholder="For a finished dish and a cooking photo"></textarea></label><p class="hint">Saves your layout, colors and typography. Each new Pin gets its own article photos and wording. Existing Pins keep their own editable design.</p><button class="primary" type="submit">Save to template library</button></div></form></dialog><div id="toast" role="status" aria-live="polite"></div><script src="/app.js"></script><script src="/library.js"></script><script src="/studio_editor.js"></script><script src="/inline_text.js"></script></body></html>
