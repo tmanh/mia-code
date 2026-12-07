@@ -7,9 +7,9 @@ from pathlib import Path
 
 # Edit these defaults when you want to run the script without command-line args.
 DEFAULT_FOLDER_PATH = '/Users/thupham/Documents/261028-AI'
-DEFAULT_GENERAL_NAME = "261202-pinterest-1-day-in-brugge-itinerary"
+DEFAULT_GENERAL_NAME = "261206-pinterest-10-best-vietnamese-recipes-2026"
 DEFAULT_KEEP_ORIGINAL_NAME = False
-DEFAULT_OPTIMIZE_UNDER_800KB = False
+DEFAULT_OPTIMIZE_UNDER_800KB = True
 DEFAULT_START_INDEX = 1
 DEFAULT_QUALITY = 100
 DEFAULT_RESIZE_PERCENTAGE = 100

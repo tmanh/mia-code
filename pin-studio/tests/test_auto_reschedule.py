@@ -83,10 +83,48 @@ class AutomaticRescheduleTests(unittest.TestCase):
         self.assertEqual(s.parse_date(result['moves'][0]['to_at']).astimezone(s.ZoneInfo(s.SCHEDULE_ZONE)).hour,14)
 
     def test_new_york_calendar_day_not_utc_is_used_and_times_stay_in_window(self):
-        p=self.pin('2026-12-04T04:59:00Z') # Dec 3 at 23:59 New York.
+        p=self.pin('2026-12-04T04:00:00Z') # Dec 3 at 23:00 New York, Dec 4 at 05:00 CET.
         result=self.run_due(now=datetime(2026,12,5,0,30,tzinfo=timezone.utc))
         local=s.parse_date(result['moves'][0]['to_at']).astimezone(s.ZoneInfo(s.SCHEDULE_ZONE))
-        self.assertEqual((local.month,local.day,local.hour,local.minute),(12,5,23,59))
+        self.assertEqual((local.month,local.day,local.hour,local.minute),(12,5,23,0))
+
+    def test_overnight_window_includes_midnight_and_five_am_but_excludes_daytime(self):
+        for hour,minute,allowed in ((18,0,True),(23,59,True),(0,0,True),(5,0,True),(5,1,False),(12,0,False),(17,59,False)):
+            local=datetime(2026,12,5,hour,minute,tzinfo=s.auto_reschedule.WINDOW_ZONE)
+            self.assertEqual(s.auto_reschedule.in_publish_window(local),allowed,(hour,minute))
+
+    def test_after_midnight_uses_actual_next_calendar_date_and_preserves_valid_time(self):
+        early=self.pin('2026-12-04T01:15:00Z') # 02:15 CET, previous New York date.
+        end=self.pin('2026-12-04T04:00:00Z',url='https://keepupcooking.com/end/') # 05:00 CET.
+        moves={p['id']:p for p in self.run_due()['moves']}
+        self.assertEqual(moves[early['id']]['to_at'],'2026-12-06T01:15:00+00:00')
+        self.assertEqual(moves[end['id']]['to_at'],'2026-12-06T04:00:00+00:00')
+
+    def test_actual_new_york_day_counts_early_morning_and_evening_together(self):
+        first=self.pin();second=self.pin(url='https://keepupcooking.com/second/')
+        for i in range(21):self.pin('2026-12-05T06:00:00Z',url='https://keepupcooking.com/existing-'+str(i)+'/')
+        moves={p['id']:p for p in self.run_due()['moves']}
+        zone=s.ZoneInfo(s.SCHEDULE_ZONE)
+        self.assertEqual(s.parse_date(moves[first['id']]['to_at']).astimezone(zone).day,5)
+        self.assertEqual(s.parse_date(moves[second['id']]['to_at']).astimezone(zone).day,6)
+        for move in moves.values():self.assertTrue(s.auto_reschedule.in_publish_window(s.parse_date(move['to_at']).astimezone(zone)))
+
+    def test_spring_gap_is_skipped_and_fall_overlap_uses_first_occurrence(self):
+        from datetime import date
+        self.assertIsNone(s.auto_reschedule.local_slot(date(2027,3,14),2*60+30))
+        self.assertEqual(s.auto_reschedule.local_slot(date(2027,11,7),90),datetime(2027,11,7,5,30,tzinfo=timezone.utc))
+
+    def test_european_window_tracks_cet_cest_and_different_us_clock_change_dates(self):
+        cases=(('2026-12-05T17:00:00Z',True),('2026-12-06T04:00:00Z',True),('2026-12-06T04:01:00Z',False),
+               ('2027-07-01T16:00:00Z',True),('2027-07-02T03:00:00Z',True),('2027-07-02T03:01:00Z',False),
+               ('2027-03-20T17:00:00Z',True),('2027-03-20T16:59:00Z',False),('2027-04-01T16:00:00Z',True))
+        for value,allowed in cases:self.assertEqual(s.auto_reschedule.in_publish_window(s.parse_date(value)),allowed,value)
+        ny=s.ZoneInfo(s.SCHEDULE_ZONE)
+        march=s.parse_date('2027-03-20T17:00:00Z');april=s.parse_date('2027-04-01T16:00:00Z')
+        self.assertEqual(march.astimezone(ny).hour,13)
+        self.assertEqual(april.astimezone(ny).hour,12)
+        self.assertEqual(march.astimezone(s.auto_reschedule.WINDOW_ZONE).hour,18)
+        self.assertEqual(april.astimezone(s.auto_reschedule.WINDOW_ZONE).hour,18)
 
     def test_month_end_or_filled_month_is_reported_without_rollover_or_repeated_audit(self):
         p=self.pin('2026-12-31T17:00:00Z')

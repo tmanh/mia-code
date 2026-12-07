@@ -4,8 +4,32 @@ from datetime import datetime,time,timedelta,timezone
 from zoneinfo import ZoneInfo
 
 ZONE=ZoneInfo('America/New_York')
+WINDOW_ZONE=ZoneInfo('Europe/Brussels') # CET in winter, CEST in summer.
 ELIGIBLE=('draft','ready','missed','failed','scheduled')
 HISTORY=('exported','uploaded','published','publishing','uncertain')
+WINDOW_START=18*60
+WINDOW_END=5*60
+
+
+def in_publish_window(local):
+    central=local.astimezone(WINDOW_ZONE)
+    wall=central.timetz().replace(tzinfo=None)
+    return wall>=time(18) or wall<=time(5)
+
+
+def publish_minutes(day,preferred):
+    # Accounting dates stay in New York; the publishing window is European.
+    candidates=[preferred]+[minute for minute in range(0,1440,15) if minute!=preferred]+([1439] if preferred!=1439 else [])
+    return [minute for minute in candidates if (at:=local_slot(day,minute)) is not None and in_publish_window(at)]
+
+
+def local_slot(day,minute):
+    local=datetime.combine(day,time(minute//60,minute%60),ZONE)
+    at=local.astimezone(timezone.utc)
+    # Skip nonexistent spring-forward times. Repeated fall-back times use
+    # their first occurrence, matching the editor's New York time parser.
+    if at.astimezone(ZONE).replace(tzinfo=None)!=local.replace(tzinfo=None):return None
+    return at
 
 
 def instant(value):
@@ -41,18 +65,19 @@ def plan(pins,now,canonical_url,check_rules,protected=(),sites=None,daily_limit=
         original=instant(p['scheduled_at']).astimezone(ZONE)
         day=max(today+timedelta(days=1),original.date()+timedelta(days=1))
         minute=original.hour*60+original.minute
-        preferred=minute if 12*60<=minute<=23*60+59 else 13*60
-        minutes=[preferred]+[m for m in range(12*60,24*60,15) if m!=preferred]+([1439] if preferred!=1439 else [])
+        preferred=minute
         url=canonical_url(p['link']);found=None;rule_error=''
         while (day.year,day.month)==(original.year,original.month):
+            minutes=publish_minutes(day,preferred)
             if counts[p['site_id'],day]<daily_limit:
-                sample=datetime.combine(day,time(preferred//60,preferred%60),ZONE).astimezone(timezone.utc)
+                sample=local_slot(day,minutes[0])
                 proposed={**p,'scheduled_at':sample.isoformat(),'schedule_timezone':'America/New_York'}
                 error=check_rules(proposed)
                 if error:rule_error=error
                 else:
                     for minute in minutes:
-                        at=datetime.combine(day,time(minute//60,minute%60),ZONE).astimezone(timezone.utc)
+                        at=local_slot(day,minute)
+                        if at is None:continue
                         if (p['site_id'],at) in occupied:continue
                         if any(site==p['site_id'] and key==url and (abs((at-other).total_seconds())<48*3600 or abs((day-other_day).days)<2) for site,key,other,other_day in reservations):continue
                         found=at;break

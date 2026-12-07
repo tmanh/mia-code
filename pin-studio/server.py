@@ -13,6 +13,7 @@ from PIL import Image,ImageOps,ImageDraw,ImageFont
 ROOT=Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
 import template_photos
+import pin_import_auto
 import auto_reschedule
 import editorial_templates
 import template_library
@@ -21,8 +22,37 @@ ASSETS=DATA/'images';ASSETS.mkdir(exist_ok=True)
 DB=DATA/'studio.sqlite3';CSRF=secrets.token_urlsafe(32);TOKENS={};WP_CREDS={};WP_CONNECTION_ERRORS={};LOCK=threading.Lock()
 WP_AUTH_FLOWS={}
 APPROVAL_WAKE=threading.Event();APPROVAL_CONTEXT=threading.local();CLEANUP_WAKE=threading.Event();AUTO_RESCHEDULE_WAKE=threading.Event()
+DOWNLOAD_RECEIPTS={};DOWNLOAD_LOCK=threading.Lock()
 PORT=int(os.environ.get('PORT','8765'));BASE=f'http://localhost:{PORT}'
 SCHEDULE_ZONE='America/New_York'
+CSV_ZONE='Europe/Brussels'
+APP_VERSION='pin-editor-17'
+PINTEREST_UPLOAD_URL='https://www.pinterest.com/settings/bulk-create-pins/'
+
+def open_pinterest_upload():
+ # An embedded browser can hand target=_blank links to the macOS default
+ # browser. Address the foreground browser explicitly instead. The caller
+ # cannot supply a URL, application, or shell command.
+ import subprocess
+ if sys.platform!='darwin':raise ValueError('Open Pinterest using the upload link in your browser.')
+ browsers={'com.google.Chrome':'Chrome','com.google.Chrome.beta':'Chrome Beta',
+  'org.chromium.Chromium':'Chromium','com.brave.Browser':'Brave','com.microsoft.edgemac':'Edge',
+  'org.mozilla.firefox':'Firefox','org.mozilla.firefoxdeveloperedition':'Firefox Developer Edition',
+  'company.thebrowser.Browser':'Arc','com.operasoftware.Opera':'Opera',
+  'com.vivaldi.Vivaldi':'Vivaldi','com.apple.Safari':'Safari','com.kagi.kagimacOS':'Orion'}
+ try:
+  front=subprocess.run(['/usr/bin/lsappinfo','front'],check=True,capture_output=True,text=True,timeout=4).stdout.strip()
+  if not re.fullmatch(r'ASN:0x[0-9a-fA-F]+-0x[0-9a-fA-F]+:',front):raise ValueError('No active browser')
+  info=subprocess.run(['/usr/bin/lsappinfo','info','-only','bundleid',front],check=True,capture_output=True,text=True,timeout=4).stdout
+  match=re.search(r'"CFBundleIdentifier"\s*=\s*"([^"]+)"',info)
+  bundle=match.group(1) if match else ''
+  if bundle not in browsers:raise ValueError('No active browser')
+ except (OSError,ValueError,subprocess.SubprocessError):
+  raise ValueError('Keep Pin Studio active in your web browser, then click Upload CSV to Pinterest again.')
+ try:subprocess.run(['/usr/bin/open','-b',bundle,PINTEREST_UPLOAD_URL],check=True,capture_output=True,timeout=8)
+ except (OSError,subprocess.SubprocessError):raise ValueError('Could not open Pinterest in '+browsers[bundle]+'. Please try again.')
+ return {'opened':True,'browser':browsers[bundle]}
+
 def db():
  c=sqlite3.connect(DB,timeout=20);c.row_factory=sqlite3.Row;return c
 
@@ -40,7 +70,7 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
   c.execute("CREATE TABLE IF NOT EXISTS approval_jobs(pin_id TEXT PRIMARY KEY,status TEXT NOT NULL,queued_at TEXT NOT NULL,started_at TEXT DEFAULT '',finished_at TEXT DEFAULT '',error TEXT DEFAULT '',snapshot TEXT NOT NULL)")
   if 'manual' not in {r[1] for r in c.execute('PRAGMA table_info(approval_jobs)')}:c.execute('ALTER TABLE approval_jobs ADD COLUMN manual INTEGER NOT NULL DEFAULT 1')
   c.execute("UPDATE approval_jobs SET status='approved' WHERE status='uploading' AND pin_id IN (SELECT id FROM pins WHERE status IN ('ready','scheduled'))")
-  c.execute("UPDATE approval_jobs SET status='uncertain',error='App stopped during approval. Check the WordPress Media Library and use its public image URL before retrying.',finished_at=? WHERE status='uploading'",(datetime.now(timezone.utc).isoformat(),))
+  c.execute("UPDATE approval_jobs SET status='uncertain',error='App stopped during approval. Check the WordPress Media Library. Use the existing image URL, or choose Retry upload & approve if the image is missing.',finished_at=? WHERE status='uploading'",(datetime.now(timezone.utc).isoformat(),))
   init_media_cleanup(c)
   init_auto_reschedule(c)
   changed=c.execute('UPDATE pins SET schedule_timezone=? WHERE schedule_timezone!=?',(SCHEDULE_ZONE,SCHEDULE_ZONE)).rowcount
@@ -107,6 +137,79 @@ def save_article(site_id,url,title,description,image):
  with db() as c:
   c.execute('INSERT INTO articles VALUES(?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET title=excluded.title,description=excluded.description,image_url=excluded.image_url',(uid(),site_id,url,clean(title),clean(description)[:800],image))
  return one('SELECT * FROM articles WHERE url=?',(url,))
+
+def remember_wordpress_article(site_id,post_id,article_id,connection=None):
+ if type(post_id) is not int or post_id<=0:return
+ sql='INSERT INTO wordpress_article_ids(site_id,post_id,article_id) VALUES(?,?,?) ON CONFLICT(site_id,post_id) DO UPDATE SET article_id=excluded.article_id'
+ if connection:connection.execute(sql,(site_id,post_id,article_id))
+ else:
+  with db() as c:c.execute(sql,(site_id,post_id,article_id))
+
+def add_missing_wordpress_article(site,post):
+ url=public_url(post['link'])
+ if urlparse(url).hostname.lower().removeprefix('www.')!=urlparse(site['url']).hostname.lower().removeprefix('www.'):raise ValueError('WordPress returned an article from a different website')
+ if type(post.get('id')) is not int or post['id']<=0:raise ValueError('WordPress returned an invalid article ID')
+ with db() as c:
+  c.execute('BEGIN IMMEDIATE')
+  existing=next((dict(a) for a in c.execute('SELECT * FROM articles WHERE site_id=?',(site['id'],)) if canonical_pin_url(a['url'])==canonical_pin_url(url)),None)
+  if existing:article=existing
+  else:
+   media=(post.get('_embedded',{}).get('wp:featuredmedia') or [{}])[0]
+   if not isinstance(media,dict):media={}
+   article={'id':uid(),'site_id':site['id'],'url':url,'title':clean(post['title']['rendered']),'description':clean(post.get('excerpt',{}).get('rendered',''))[:800],'image_url':media.get('source_url','')}
+   c.execute('INSERT INTO articles VALUES(?,?,?,?,?,?)',tuple(article[k] for k in ('id','site_id','url','title','description','image_url')))
+  remember_wordpress_article(site['id'],post['id'],article['id'],c)
+ return article,not bool(existing)
+
+def import_new_wordpress(site_id,page=1,include_ids=None):
+ site=one('SELECT * FROM sites WHERE id=?',(site_id,))
+ existing={canonical_pin_url(a['url']):a['id'] for a in rows('SELECT id,url FROM articles WHERE site_id=?',(site_id,))}
+ known=[p['post_id'] for p in rows('SELECT w.post_id FROM wordpress_article_ids w JOIN articles a ON a.id=w.article_id WHERE w.site_id=? AND a.site_id=? ORDER BY w.post_id',(site_id,site_id))]
+ setting='wordpress-new-index:'+site_id
+ indexed=bool(rows("SELECT key FROM settings WHERE key=? AND value='true'",(setting,)))
+ query={'per_page':30,'page':1,'status':'publish','orderby':'id','order':'desc','_embed':'wp:featuredmedia','_fields':'id,link,title,excerpt,_links,_embedded'}
+ if include_ids is not None:
+  if not isinstance(include_ids,list) or not include_ids or len(include_ids)>30 or any(type(i) is not int or i<=0 for i in include_ids):raise ValueError('Choose between 1 and 30 WordPress article IDs')
+  query['include']=','.join(str(i) for i in dict.fromkeys(include_ids))
+ elif known:query['exclude']=','.join(str(i) for i in known)
+ endpoint=site['url'].rstrip('/')+'/wp-json/wp/v2/posts'
+ # Existing libraries need only a one-time ID/link index. Very large exclude
+ # queries use that lightweight index too, then fetch only its missing IDs.
+ index=include_ids is None and (page>1 or bool(existing) and not indexed and len(known)<len(existing) or len(endpoint+'?'+urlencode(query))>6000)
+ if index:query={'per_page':100,'page':page,'status':'publish','orderby':'id','order':'asc','_fields':'id,link'}
+ try:raw,headers=http(endpoint+'?'+urlencode(query),include_headers=True)
+ except HTTPError as error:
+  if not index or page<=1 or error.code!=400:raise
+  try:code=json.loads(error.read(10000)).get('code')
+  except Exception:code=None
+  if code!='rest_post_invalid_page_number':raise
+  raw=b'[]';headers={}
+ posts=json.loads(raw)
+ if not isinstance(posts,list):raise ValueError('This website did not return a WordPress article list')
+ headers={k.lower():v for k,v in headers.items()}
+ try:pages=int(headers['x-wp-totalpages'])
+ except (KeyError,ValueError,TypeError):pages=None
+ try:total=int(headers['x-wp-total'])
+ except (KeyError,ValueError,TypeError):total=None
+ if index:
+  missing=[]
+  with db() as c:
+   for post in posts:
+    article_id=existing.get(canonical_pin_url(post['link']))
+    if article_id:remember_wordpress_article(site_id,post['id'],article_id,c)
+    else:missing.append(post['id'])
+   done=not posts or len(posts)<100 or pages is not None and page>=pages
+   if done:c.execute("INSERT OR REPLACE INTO settings VALUES(?,'true')",(setting,))
+  return {'phase':'index','articles':[],'post_ids':[p['id'] for p in posts],'missing_ids':missing,'checked':len(posts),'page':page,'total_pages':pages,'total_articles':total,'index_done':done,'done':False}
+ if include_ids is None and posts and all(p['id'] in known for p in posts):raise ValueError('WordPress did not exclude known articles. Import stopped without refreshing them.')
+ added=[];skipped=0
+ for post in posts:
+  article,is_new=add_missing_wordpress_article(site,post)
+  if is_new:added.append(article)
+  else:skipped+=1
+ with db() as c:c.execute("INSERT OR REPLACE INTO settings VALUES(?,'true')",(setting,))
+ return {'phase':'import','articles':added,'post_ids':[p['id'] for p in posts],'checked':len(posts),'skipped':skipped,'done':include_ids is not None or not posts or len(posts)<30 or total is not None and total<=len(posts)}
+
 def import_wp(site_id,page,with_progress=False):
  site=one('SELECT * FROM sites WHERE id=?',(site_id,))
  query={'per_page':30,'page':page,'_embed':1}
@@ -131,7 +234,8 @@ def import_wp(site_id,page,with_progress=False):
  for p in posts:
   media=(p.get('_embedded',{}).get('wp:featuredmedia') or [{}])[0]
   if not isinstance(media,dict):media={}
-  result.append(save_article(site_id,p['link'],p['title']['rendered'],p.get('excerpt',{}).get('rendered',''),media.get('source_url','')))
+  article=save_article(site_id,p['link'],p['title']['rendered'],p.get('excerpt',{}).get('rendered',''),media.get('source_url',''))
+  remember_wordpress_article(site_id,p.get('id'),article['id']);result.append(article)
  if not with_progress:return result
  headers={k.lower():v for k,v in headers.items()}
  def total(key):
@@ -262,12 +366,90 @@ def validate_pin(p,check_rules=True):
  if not p['image'] or not (ASSETS/p['image']).is_file():raise ValueError('Upload or generate an image first')
  if not p['scheduled_at'] or parse_date(p['scheduled_at'])<=datetime.now(timezone.utc):raise ValueError('Choose a future publish time')
 
-def create_pin(a,workflow='api'):
+def pin_draft(a,workflow='api'):
  if article_rule_error(a['id']):raise ValueError(article_rule_error(a['id']))
  p={'id':uid(),'site_id':a['site_id'],'article_id':a['id'],'title':a['title'][:100],'description':a['description'][:500 if workflow=='csv' else 800],'alt_text':'','link':a['url'],'image':'','board_id':'','scheduled_at':'','status':'draft','error':'','pinterest_id':'','created_at':datetime.now(timezone.utc).isoformat()}
  p.update(workflow=workflow,board_name='',media_url='',image_webp='',keywords='',schedule_timezone='America/New_York',exported_batch='',template_settings='')
+ return p
+
+def create_pin(a,workflow='api'):
+ p=pin_draft(a,workflow)
  with db() as c:c.execute('INSERT INTO pins('+','.join(p)+') VALUES('+','.join('?'*len(p))+')',list(p.values()))
  return p
+
+def import_image_data(data):
+ try:raw=base64.b64decode(data['data'],validate=True)
+ except (ValueError,TypeError):raise ValueError('Choose a valid image file')
+ if not raw or len(raw)>15_000_000:raise ValueError('Choose an image under 15 MB')
+ return raw
+
+def import_time(pin,pins,reserved=(),connection=None):
+ policies=[dict(row) for row in connection.execute('SELECT * FROM article_policies WHERE article_id=?',(pin['article_id'],))] if connection else rows('SELECT * FROM article_policies WHERE article_id=?',(pin['article_id'],))
+ limit=policies[0]['annual_limit'] if policies and policies[0]['limited'] else 0
+ return pin_import_auto.next_slot(pin,pins,datetime.now(timezone.utc),canonical_pin_url,
+  lambda proposed:pin_rule_error(proposed,connection=connection),reserved,limit)
+
+def analyze_pin_image(data):
+ site=one('SELECT * FROM sites WHERE id=?',(data['site'],));raw=import_image_data(data)
+ articles=rows('SELECT * FROM articles WHERE site_id=?',(site['id'],));pins=rows('SELECT * FROM pins WHERE site_id=?',(site['id'],))
+ chosen=next((article for article in articles if article['id']==data.get('article')),None)
+ if data.get('article') and not chosen:raise ValueError('Choose an article from this website')
+ try:lines=pin_import_auto.read_artwork(raw,ROOT/'pin_ocr')
+ except ValueError:
+  if not chosen:raise
+  lines=[]
+ match={'article':chosen,'matched':True,'candidates':[],'reason':''} if chosen else pin_import_auto.match_article(articles,lines,str(data.get('filename','')),site['url'])
+ result={'article':match['article'],'matched':match['matched'],'candidates':match['candidates'],'warning':match['reason']}
+ article=match['article']
+ if not article:return result
+ fields=pin_import_auto.fields_for(article,pins,lines,canonical_pin_url)
+ pin={**pin_draft(article,'csv'),**fields}
+ reserved=[];by_id={article['id']:article for article in articles}
+ pending=data.get('reserved',[])
+ if not isinstance(pending,list) or len(pending)>2000:raise ValueError('Too many pending images')
+ for index,item in enumerate(pending):
+  if not isinstance(item,dict) or item.get('article') not in by_id:continue
+  previous=by_id[item['article']]
+  reserved.append({'id':'pending:'+str(index),'site_id':site['id'],'link':previous['url'],'scheduled_at':item.get('scheduled_at',''),'status':'draft'})
+ fields['scheduled_at']=import_time(pin,pins,reserved)
+ fields['publish_label']=parse_date(fields['scheduled_at']).astimezone(ZoneInfo(CSV_ZONE)).strftime('%d %b %Y, %H:%M %Z') if fields['scheduled_at'] else ''
+ result.update(fields=fields,board_choices=sorted({pin['board_name'] for pin in pins if pin.get('board_name')}))
+ if not fields['board_name']:result['warning']=(result['warning']+' Choose the Pinterest board.').strip()
+ if not fields['scheduled_at']:result['warning']=(result['warning']+' No suitable publish slot was found; review the article rules.').strip()
+ return result
+
+def import_pin_image(data):
+ article=one('SELECT * FROM articles WHERE id=?',(data['article'],))
+ if article['site_id']!=data['site']:raise ValueError('Choose an article from the selected website')
+ title=str(data.get('title',article['title'][:100])).strip()
+ if not title or len(title)>100:raise ValueError('Enter a Pin title of 1–100 characters')
+ raw=import_image_data(data)
+ pin=pin_draft(article,'csv');pin['title']=title
+ if data.get('auto_fill'):
+  defaults=pin_import_auto.fields_for(article,rows('SELECT * FROM pins WHERE site_id=?',(article['site_id'],)),[],canonical_pin_url)
+  for field,limit in [('description',500),('alt_text',500),('board_name',300),('keywords',2000)]:
+   pin[field]=str(data.get(field,defaults[field])).strip()
+   if len(pin[field])>limit:raise ValueError(field+' is too long')
+ try:attach_local_image(pin,raw)
+ except OSError:raise ValueError('Could not read this image. Choose a PNG, JPG or WebP file.')
+ with LOCK:
+  with db() as c:
+   c.execute('BEGIN IMMEDIATE')
+   duplicate=c.execute('SELECT * FROM pins WHERE site_id=? AND (image=? OR image_webp=?) ORDER BY created_at LIMIT 1',
+    (article['site_id'],pin['image'],pin['image_webp'])).fetchone()
+   if duplicate:
+    existing=dict(duplicate)
+    active=c.execute("SELECT pin_id FROM approval_jobs WHERE pin_id=? AND status IN ('queued','uploading','uncertain')",(existing['id'],)).fetchone()
+    if data.get('auto_fill') and existing['article_id']==article['id'] and not existing['removed_at'] and existing['status'] in ('draft','failed','missed') and not active:
+     for field in ('description','alt_text','board_name','keywords'):
+      if not existing.get(field):existing[field]=pin[field]
+     if not existing.get('scheduled_at') or parse_date(existing['scheduled_at'])<=datetime.now(timezone.utc):
+      existing['scheduled_at']=import_time(existing,[dict(row) for row in c.execute('SELECT * FROM pins')],connection=c)
+     c.execute('UPDATE pins SET description=?,alt_text=?,board_name=?,keywords=?,scheduled_at=? WHERE id=?',tuple(existing[field] for field in ('description','alt_text','board_name','keywords','scheduled_at','id')))
+    return {'pin':existing,'duplicate':True}
+   if data.get('auto_fill'):pin['scheduled_at']=import_time(pin,[dict(row) for row in c.execute('SELECT * FROM pins')],connection=c)
+   c.execute('INSERT INTO pins('+','.join(pin)+') VALUES('+','.join('?'*len(pin))+')',list(pin.values()))
+ return {'pin':pin,'duplicate':False}
 
 def publish_due():
  with LOCK:
@@ -310,9 +492,14 @@ def init_bulk(c):
   UNIQUE(site_id,name));
  CREATE TABLE IF NOT EXISTS article_policies(
   article_id TEXT PRIMARY KEY,blacklisted INTEGER NOT NULL DEFAULT 0,season_ids TEXT NOT NULL DEFAULT '[]');
+ CREATE TABLE IF NOT EXISTS wordpress_article_ids(
+  site_id TEXT NOT NULL,post_id INTEGER NOT NULL,article_id TEXT NOT NULL,
+  PRIMARY KEY(site_id,post_id));
  CREATE TABLE IF NOT EXISTS export_batches(
   id TEXT PRIMARY KEY,site_id TEXT NOT NULL,pin_ids TEXT NOT NULL,csv_content TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'prepared',created_at TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS batch_progress(
+  batch_id TEXT PRIMARY KEY,downloaded_at TEXT NOT NULL DEFAULT '',published_confirmed_at TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS hosted_images(
   site_id TEXT NOT NULL,image TEXT NOT NULL,media_url TEXT NOT NULL,wp_media_id TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(site_id,image));
@@ -496,8 +683,16 @@ def pin_state():
 
 def batch_state():
  result=rows('SELECT id,site_id,pin_ids,status,created_at FROM export_batches ORDER BY created_at DESC')
+ progress={p['batch_id']:p for p in rows('SELECT * FROM batch_progress')}
+ scheduled={p['id']:p['scheduled_at'] for p in rows('SELECT id,scheduled_at FROM pins')}
  for batch in result:
   batch['pin_ids']=json.loads(batch['pin_ids']);batch['count']=len(batch['pin_ids'])
+  batch.update({key:progress.get(batch['id'],{}).get(key,'') for key in ('downloaded_at','published_confirmed_at')})
+  times=[parse_date(scheduled[pid]) for pid in batch['pin_ids'] if scheduled.get(pid)]
+  batch['first_publish_at']=min(times).isoformat() if times else ''
+  batch['last_publish_at']=max(times).isoformat() if times else ''
+  batch['elapsed_count']=sum(at<=datetime.now(timezone.utc) for at in times)
+  batch['can_confirm_published']=batch['status']!='void' and bool(times) and len(times)==batch['count'] and batch['elapsed_count']==batch['count']
   try:batch_download_checks(batch);batch['blocked_reason']=''
   except ValueError as error:batch['blocked_reason']=str(error)
  return result
@@ -506,9 +701,9 @@ def csv_text(pins):
  stream=io.StringIO();writer=csv.writer(stream)
  writer.writerow(['Title','Media URL','Pinterest board','Thumbnail','Description','Link','Publish date','Keywords'])
  for pin in pins:
-  # This workspace's Pinterest workflow uses the New York time shown in the editor.
+  # Export Central European wall-clock values, including the correct CET/CEST date.
   writer.writerow([pin['title'],pin['media_url'],pin['board_name'],'',pin['description'],pin['link'],
-                   parse_date(pin['scheduled_at']).astimezone(ZoneInfo(SCHEDULE_ZONE)).strftime('%Y-%m-%dT%H:%M:%S'),pin.get('keywords','')])
+                   parse_date(pin['scheduled_at']).astimezone(ZoneInfo(CSV_ZONE)).strftime('%Y-%m-%dT%H:%M:%S'),pin.get('keywords','')])
  return stream.getvalue()
 
 def create_csv_batch(site_id,ids):
@@ -548,7 +743,57 @@ def batch_download_checks(batch):
 def batch_csv(batch_id):
  batch=one('SELECT * FROM export_batches WHERE id=?',(batch_id,))
  batch_download_checks(batch)
- return batch,batch['csv_content']
+ # Keep saved snapshots immutable. Old batches used New York wall time (and
+ # the earliest version used UTC); only the downloaded date cells change.
+ table=list(csv.reader(io.StringIO(batch['csv_content'])));ids=json.loads(batch['pin_ids'])
+ if not table or table[0].count('Publish date')!=1 or len(table)!=len(ids)+1:raise ValueError('This batch has an invalid CSV snapshot. Review it before downloading.')
+ column=table[0].index('Publish date')
+ for row,pin_id in zip(table[1:],ids):
+  if len(row)!=len(table[0]):raise ValueError('This batch has an invalid CSV row. Review it before downloading.')
+  pin=one('SELECT scheduled_at FROM pins WHERE id=?',(pin_id,));at=parse_date(pin['scheduled_at'])
+  known={at.astimezone(ZoneInfo(zone)).strftime('%Y-%m-%dT%H:%M:%S') for zone in (SCHEDULE_ZONE,CSV_ZONE,'UTC')}
+  if row[column] not in known:raise ValueError('A saved CSV date no longer matches its locked Pin. Review this batch before downloading.')
+  row[column]=at.astimezone(ZoneInfo(CSV_ZONE)).strftime('%Y-%m-%dT%H:%M:%S')
+ stream=io.StringIO();csv.writer(stream).writerows(table)
+ return batch,stream.getvalue()
+
+def download_receipt(batch_id):
+ now=time.monotonic()
+ with DOWNLOAD_LOCK:
+  for token,item in list(DOWNLOAD_RECEIPTS.items()):
+   if now-item['created']>3600:DOWNLOAD_RECEIPTS.pop(token,None)
+  if len(DOWNLOAD_RECEIPTS)>=256:DOWNLOAD_RECEIPTS.pop(next(iter(DOWNLOAD_RECEIPTS)))
+  token=secrets.token_urlsafe(24);DOWNLOAD_RECEIPTS[token]={'batch_id':batch_id,'created':now,'confirmed_at':''}
+ return token
+
+def confirm_batch_download(data):
+ batch=one('SELECT id FROM export_batches WHERE id=?',(data['id'],))
+ if data.get('saved') is not True:raise ValueError('Confirm the CSV was saved successfully')
+ with DOWNLOAD_LOCK:
+  receipt=DOWNLOAD_RECEIPTS.get(data.get('receipt'))
+  if not receipt or receipt['batch_id']!=batch['id'] or time.monotonic()-receipt['created']>3600:raise ValueError('Download this CSV again before confirming its save')
+  if not receipt['confirmed_at']:
+   confirmed=datetime.now(timezone.utc).isoformat()
+   with db() as c:c.execute("INSERT INTO batch_progress(batch_id,downloaded_at) VALUES(?,?) ON CONFLICT(batch_id) DO UPDATE SET downloaded_at=excluded.downloaded_at",(batch['id'],confirmed))
+   receipt['confirmed_at']=confirmed
+ return {'ok':True,'downloaded_at':receipt['confirmed_at']}
+
+def confirm_batch_publication(data):
+ if type(data.get('published')) is not bool:raise ValueError('Choose whether you confirmed publication')
+ with LOCK:
+  batch=one('SELECT * FROM export_batches WHERE id=?',(data['id'],))
+  if batch['status']=='void':raise ValueError('A discarded batch cannot be confirmed published')
+  pins=[one('SELECT * FROM pins WHERE id=?',(pid,)) for pid in json.loads(batch['pin_ids'])]
+  for pin in pins:guard_cleanup_job(pin)
+  if data['published'] and (not pins or any(not p.get('scheduled_at') or parse_date(p['scheduled_at'])>datetime.now(timezone.utc) for p in pins)):
+   raise ValueError('Some Pins still have future publish times. Confirm the whole batch after its last scheduled time.')
+  confirmed=datetime.now(timezone.utc).isoformat() if data['published'] else ''
+  with db() as c:
+   c.execute("INSERT INTO batch_progress(batch_id,published_confirmed_at) VALUES(?,?) ON CONFLICT(batch_id) DO UPDATE SET published_confirmed_at=excluded.published_confirmed_at",(batch['id'],confirmed))
+   if data['published']:
+    c.execute("UPDATE export_batches SET status='uploaded' WHERE id=?",(batch['id'],))
+    c.execute("UPDATE pins SET status='uploaded' WHERE exported_batch=? AND status IN ('exported','uploaded')",(batch['id'],))
+ return {'ok':True,'published_confirmed_at':confirmed}
 
 def change_batch_status(data):
  with LOCK:
@@ -820,8 +1065,9 @@ def guard_approval_job(pin):
  if rows("SELECT pin_id FROM approval_jobs WHERE pin_id=? AND status IN ('queued','uploading')",(pin['id'],)):
   raise ValueError('This Pin is queued for approval. Cancel its queued approval or wait for the upload to finish before changing it.')
 
-def queue_approvals(ids,manual=True):
+def queue_approvals(ids,manual=True,missing_upload_confirmed=False):
  if not isinstance(ids,list) or not ids or len(ids)>200 or any(not isinstance(i,str) for i in ids):raise ValueError('Choose between 1 and 200 Pins to approve')
+ if missing_upload_confirmed and (missing_upload_confirmed is not True or not manual or len(ids)!=1):raise ValueError('Review and retry one missing upload at a time')
  accepted=[];failures=[]
  # Do not acquire the upload lock: new selections must remain responsive while
  # WordPress is handling a previous image. Each request is saved before returning.
@@ -837,7 +1083,7 @@ def queue_approvals(ids,manual=True):
     pin=dict(pin)
     guard_cleanup_job(pin)
     if pin.get('removed_at') or pin['status'] not in ('draft','failed','missed'):raise ValueError('Choose an unapproved Pin from the library')
-    if job and job['status']=='uncertain' and not pin.get('media_url'):raise ValueError('Check the WordPress Media Library, then use the uploaded image’s public URL in the editor before retrying.')
+    if job and job['status']=='uncertain' and not pin.get('media_url') and not missing_upload_confirmed:raise ValueError('Check the WordPress Media Library. Use the existing image URL, or choose Retry upload & approve if the image is missing.')
     if pin.get('workflow')=='csv':validate_csv_pin(pin,require_media=False,check_rules=not manual)
     else:validate_pin(pin,check_rules=not manual)
     if not pin.get('media_url') and not WP_CREDS.get(pin['site_id']):raise ValueError('Connect WordPress before approving this Pin')
@@ -848,6 +1094,10 @@ def queue_approvals(ids,manual=True):
     c.execute('INSERT OR REPLACE INTO approval_jobs(pin_id,status,queued_at,error,snapshot,manual) VALUES(?,?,?,?,?,?)',(pin_id,status,datetime.now(timezone.utc).isoformat(),error,approval_snapshot(dict(pin)),int(manual)))
  APPROVAL_WAKE.set()
  return {'accepted':accepted,'failures':failures,'jobs':approval_jobs()}
+
+def retry_upload_approval(pin_id,upload_not_found):
+ if upload_not_found is not True:raise ValueError('Confirm that you checked the WordPress Media Library and did not find this image')
+ return queue_approvals([pin_id],missing_upload_confirmed=True)
 
 def cancel_approval(pin_id):
  with db() as c:
@@ -870,7 +1120,7 @@ def process_next_approval():
   uncertain=APPROVAL_CONTEXT.upload_attempted and not APPROVAL_CONTEXT.upload_rejected and not pin.get('media_url')
   status='uncertain' if uncertain else 'failed'
   error='The remote service rejected the request (HTTP '+str(e.code)+').' if isinstance(e,HTTPError) else str(e)
-  if uncertain:error='Upload result unknown. Check the WordPress Media Library and use its public image URL before retrying. '+error
+  if uncertain:error='Upload result unknown. Check the WordPress Media Library. Use the existing image URL, or choose Retry upload & approve if the image is missing. '+error
  finally:APPROVAL_CONTEXT.pin_id=None
  with db() as c:c.execute('UPDATE approval_jobs SET status=?,error=?,finished_at=? WHERE pin_id=?',(status,error,datetime.now(timezone.utc).isoformat(),job['pin_id']))
  return True
@@ -1169,6 +1419,7 @@ def media_cleanup_candidates(site_id):
   if str(image['wp_media_id']).isdigit():groups.setdefault(str(image['wp_media_id']),[]).append(image)
  pins=rows('SELECT * FROM pins WHERE site_id=?',(site_id,))
  batches={b['id']:b for b in rows('SELECT * FROM export_batches WHERE site_id=?',(site_id,))}
+ confirmed_batches={b['batch_id'] for b in rows("SELECT batch_id FROM batch_progress WHERE published_confirmed_at!=''")}
  approvals={j['pin_id'] for j in approval_jobs() if j['status'] in ('queued','uploading')}
  running={j['wp_media_id'] for j in media_cleanup_jobs() if j['site_id']==site_id and j['status'] in ('queued','checking','deleting') and j['id']!=getattr(CLEANUP_CONTEXT,'job_id',None)}
  now=datetime.now(timezone.utc);candidates=[];blocked=0
@@ -1182,7 +1433,7 @@ def media_cleanup_candidates(site_id):
    batch=batches.get(pin.get('exported_batch'))
    uploaded=pin['status']=='uploaded' and pin.get('workflow')=='csv' and batch and batch['status']=='uploaded' and pin['id'] in json.loads(batch['pin_ids'])
    if not past or pin['id'] in approvals or not (pin['status']=='published' or uploaded):allowed=False
-   requires_confirmation=requires_confirmation or bool(uploaded)
+   requires_confirmation=requires_confirmation or bool(uploaded and batch['id'] not in confirmed_batches)
    # The local original must exist before its remote copy can be removed.
    if not pin.get('image') or not (ASSETS/pin['image']).is_file():allowed=False
   if not allowed:blocked+=1;continue
@@ -1352,11 +1603,12 @@ def preserve_automatic_date(pin,data):
 
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*a):pass
- def send(self,data,kind='application/json',code=200,filename=None):
+ def send(self,data,kind='application/json',code=200,filename=None,headers=None):
   if kind=='application/json':data=json.dumps(data).encode()
   elif isinstance(data,str):data=data.encode()
   self.send_response(code)
   if filename:self.send_header('Content-Disposition','attachment; filename="'+filename+'"')
+  for key,value in (headers or {}).items():self.send_header(key,value)
   self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(data)));self.send_header('X-Content-Type-Options','nosniff');self.send_header('Cache-Control','no-store');self.send_header('Referrer-Policy','no-referrer');self.end_headers();self.wfile.write(data)
  def guard(self):
   if self.headers.get('Host') not in (f'localhost:{PORT}',f'127.0.0.1:{PORT}'):raise ValueError('Invalid host')
@@ -1371,13 +1623,13 @@ class Handler(BaseHTTPRequestHandler):
    if p.path=='/wordpress-connected':
     self.send('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Return to Pin Studio</title><body style="font:18px system-ui;max-width:560px;margin:12vh auto;padding:24px;color:#23483c"><h1>Return to Pin Studio</h1><p>Your connection result is ready in the Pin Studio tab. You can close this window.</p><p><a href="'+BASE+'">Open Pin Studio</a></p><p>Connecting does not upload any images.</p></body></html>','text/html; charset=utf-8');return
    if p.path=='/api/state':
-    self.send({'csrf':CSRF,'app_version':'pin-editor-6','template_text_roles':{layout:template_library.text_schema(layout) for layout in ('classic','split',*editorial_templates.LAYOUTS,*template_library.LAYOUTS)},'reference_layouts':[{"value":item['settings']['layout'],"label":item['name'],"slots":item['photo_count']} for item in template_library.BUILTINS],'schedule_timezone':SCHEDULE_ZONE,'sites':rows('SELECT * FROM sites'),'articles':article_state(),'pins':pin_state(),'approval_jobs':approval_jobs(),'cleanup_jobs':media_cleanup_jobs(),'auto_reschedule':auto_reschedule_state(),'removed_pins':rows("SELECT * FROM pins WHERE removed_at!='' ORDER BY removed_at DESC"),'seasons':rows('SELECT * FROM seasons ORDER BY name'),'batches':batch_state(),'wp_connected':{x['id']:bool(WP_CREDS.get(x['id'])) for x in rows('SELECT id FROM sites')},'wp_remembered':remembered_wordpress(),'wp_keychain_available':sys.platform=='darwin','wp_connection_errors':WP_CONNECTION_ERRORS,'connected':{s['id']:bool(token(s['id'])) for s in rows('SELECT id FROM sites')},'publishing':bool(rows("SELECT * FROM settings WHERE key='publishing' AND value='true'"))});return
+    self.send({'csrf':CSRF,'app_version':APP_VERSION,'native_browser_links':sys.platform=='darwin','template_text_roles':{layout:template_library.text_schema(layout) for layout in ('classic','split',*editorial_templates.LAYOUTS,*template_library.LAYOUTS)},'reference_layouts':[{"value":item['settings']['layout'],"label":item['name'],"slots":item['photo_count']} for item in template_library.BUILTINS],'schedule_timezone':SCHEDULE_ZONE,'csv_timezone':CSV_ZONE,'publish_window':{'start':'18:00','end':'05:00','crosses_midnight':True,'timezone':str(auto_reschedule.WINDOW_ZONE),'label':'Central European time (CET/CEST)'},'sites':rows('SELECT * FROM sites'),'articles':article_state(),'pins':pin_state(),'approval_jobs':approval_jobs(),'cleanup_jobs':media_cleanup_jobs(),'auto_reschedule':auto_reschedule_state(),'removed_pins':rows("SELECT * FROM pins WHERE removed_at!='' ORDER BY removed_at DESC"),'seasons':rows('SELECT * FROM seasons ORDER BY name'),'batches':batch_state(),'wp_connected':{x['id']:bool(WP_CREDS.get(x['id'])) for x in rows('SELECT id FROM sites')},'wp_remembered':remembered_wordpress(),'wp_keychain_available':sys.platform=='darwin','wp_connection_errors':WP_CONNECTION_ERRORS,'connected':{s['id']:bool(token(s['id'])) for s in rows('SELECT id FROM sites')},'publishing':bool(rows("SELECT * FROM settings WHERE key='publishing' AND value='true'"))});return
    if p.path=='/api/templates':self.send({'templates':design_templates(query.get('site',[''])[0])});return
    if p.path=='/api/template-thumbnail':self.send(design_template_thumbnail(query.get('id',[''])[0],query.get('site',[''])[0],query.get('article',[''])[0]),'image/jpeg');return
    if p.path=='/api/reschedule-preview':self.send(reschedule_plan(query.get('site',[''])[0]));return
    if p.path=='/api/wp-cleanup':self.send(media_cleanup_preview(query.get('site',[''])[0]));return
    if p.path=='/api/batch-csv':
-    batch,content=batch_csv(query.get('id',[''])[0]);self.send(content,'text/csv; charset=utf-8',filename='pinterest-'+batch['id'][:12]+'.csv');return
+    batch,content=batch_csv(query.get('id',[''])[0]);receipt=download_receipt(batch['id']);self.send(content,'text/csv; charset=utf-8',filename='pinterest-'+batch['id'][:12]+'-CET-CEST.csv',headers={'X-Download-Receipt':receipt});return
    if p.path=='/api/article-photos':self.send(article_photo_choices(query.get('article',[''])[0],query.get('refresh',[''])[0]=='1'));return
    if p.path=='/api/boards':self.send(boards(query['site'][0]));return
    if p.path=='/api/export':
@@ -1387,9 +1639,18 @@ class Handler(BaseHTTPRequestHandler):
    if p.path.startswith('/images/'):
     f=ASSETS/Path(p.path).name
     if f.is_file():self.send(f.read_bytes(),{'.webp':'image/webp','.png':'image/png'}.get(f.suffix,'image/jpeg'));return
-   assets={'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/library.js':('library.js','text/javascript'),'/studio_editor.js':('studio_editor.js','text/javascript'),'/inline_text.js':('inline_text.js','text/javascript'),'/style.css':('style.css','text/css')}
+   assets={'/':('index.html','text/html'),'/app.js':('app.js','text/javascript'),'/pin_import.js':('pin_import.js','text/javascript'),'/library.js':('library.js','text/javascript'),'/studio_editor.js':('studio_editor.js','text/javascript'),'/inline_text.js':('inline_text.js','text/javascript'),'/style.css':('style.css','text/css')}
    if p.path in assets:
-    f,kind=assets[p.path];self.send((ROOT/'static'/f).read_bytes(),kind);return
+    f,kind=assets[p.path];content=(ROOT/'static'/f).read_bytes()
+    if f=='index.html':
+     document=content.decode('utf-8').replace('</head>','<meta name="pin-studio-version" content="'+APP_VERSION+'"></head>')
+     # Give each changed asset a new URL, including when a browser restores an
+     # earlier tab or retains an asset from before no-store headers were added.
+     for asset in ('style.css','app.js','pin_import.js','library.js','studio_editor.js','inline_text.js'):
+      version=hashlib.sha256((ROOT/'static'/asset).read_bytes()).hexdigest()[:12]
+      document=document.replace('/'+asset+'"','/'+asset+'?v='+version+'"')
+     content=document.encode('utf-8')
+    self.send(content,kind);return
    self.send({'error':'Not found'},code=404)
   except Exception as e:self.send({'error':str(e)},code=400)
  def do_POST(self):
@@ -1402,15 +1663,21 @@ class Handler(BaseHTTPRequestHandler):
    if path=='/api/site':
     result=add_site(a.get('name',''),a.get('url',''))
    elif path=='/api/import':result=import_url(a['site'],a['url'])
+   elif path=='/api/import-wp-new':result=import_new_wordpress(a['site'],max(1,int(a.get('page',1))),a.get('include_ids'))
    elif path=='/api/import-wp-page':result=import_wp(a['site'],max(1,int(a.get('page',1))),with_progress=True)
    elif path=='/api/import-wp':result=import_wp(a['site'],max(1,int(a.get('page',1))))
    elif path=='/api/create':result=create_pin(one('SELECT * FROM articles WHERE id=?',(a['article'],)),workflow='csv')
+   elif path=='/api/import-pin-image':result=import_pin_image(a)
+   elif path=='/api/analyze-pin-image':result=analyze_pin_image(a)
    elif path=='/api/remove':result=remove_pin(a['id'])
    elif path=='/api/restore':result=restore_pin(a['id'])
    elif path=='/api/article-policy':result=save_article_policy(a)
    elif path=='/api/season':result=save_season(a)
    elif path=='/api/batch':result=create_csv_batch(a['site'],a.get('ids',[]))
    elif path=='/api/batch-status':result=change_batch_status(a)
+   elif path=='/api/batch-downloaded':result=confirm_batch_download(a)
+   elif path=='/api/batch-published':result=confirm_batch_publication(a)
+   elif path=='/api/open-pinterest-upload':result=open_pinterest_upload()
    elif path=='/api/wp-connect':result=connect_wordpress(a)
    elif path=='/api/wp-auth-start':result=start_wordpress_authorization(a)
    elif path=='/api/wp-auth-cancel':result=cancel_wordpress_authorization(a.get('state',''))
@@ -1420,6 +1687,7 @@ class Handler(BaseHTTPRequestHandler):
    elif path=='/api/template-save':result=save_design_template(a)
    elif path=='/api/template-archive':result=archive_design_template(a)
    elif path=='/api/approval-queue':result=queue_approvals(a.get('ids'))
+   elif path=='/api/approval-retry':result=retry_upload_approval(a['id'],a.get('upload_not_found'))
    elif path=='/api/approval-cancel':result=cancel_approval(a['id'])
    elif path=='/api/approve':result=approve_pin(a['id'],manual=True)
    elif path=='/api/wp-upload':result=upload_wordpress_image(a['id'])

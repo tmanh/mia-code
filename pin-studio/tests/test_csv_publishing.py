@@ -53,26 +53,56 @@ class CsvPublishingTests(unittest.TestCase):
     def assign(self,tags=(),limited=False,annual_limit=3):
         return s.save_article_policy({'id':self.article['id'],'limited':limited,'annual_limit':annual_limit,'season_ids':[t['id'] for t in tags]})
 
-    def test_csv_quotes_unicode_and_new_york_time(self):
+    def test_csv_quotes_unicode_and_central_european_time(self):
         pin=self.pin();pin.update(title='Phở, "family style"',description='Line one\nLine two');self.store(pin)
         result=s.create_csv_batch('KUC',[pin['id']]);batch,content=s.batch_csv(result['id'])
         parsed=list(csv.DictReader(io.StringIO(content.lstrip('\ufeff'))))
         self.assertEqual(list(parsed[0]),['Title','Media URL','Pinterest board','Thumbnail','Description','Link','Publish date','Keywords'])
         self.assertEqual(parsed[0]['Title'],pin['title']);self.assertEqual(parsed[0]['Description'],pin['description'])
-        self.assertEqual(parsed[0]['Publish date'],'2030-07-01T06:15:00')
+        self.assertEqual(parsed[0]['Publish date'],'2030-07-01T12:15:00')
         self.assertEqual(parsed[0]['Pinterest board'],'Vietnamese recipes/Dinners')
         self.assertEqual(s.one('SELECT status FROM pins')['status'],'exported')
 
-    def test_csv_keeps_new_york_wall_time_in_winter_summer_and_date_rollover(self):
+    def test_csv_uses_cet_cest_and_rolls_over_to_the_correct_european_date(self):
         pin=self.pin()
         for stored,expected in [
-            ('2030-01-15T19:45:00Z','2030-01-15T14:45:00'),
-            ('2030-07-15T18:45:00Z','2030-07-15T14:45:00'),
-            ('2031-01-01T02:45:00Z','2030-12-31T21:45:00'),
+            ('2030-01-15T19:45:00Z','2030-01-15T20:45:00'),
+            ('2030-07-15T18:45:00Z','2030-07-15T20:45:00'),
+            ('2030-12-31T23:45:00Z','2031-01-01T00:45:00'),
+            ('2031-01-01T02:45:00Z','2031-01-01T03:45:00'),
+            ('2027-03-20T17:00:00Z','2027-03-20T18:00:00'),
+            ('2027-03-28T00:30:00Z','2027-03-28T01:30:00'),
+            ('2027-03-28T01:30:00Z','2027-03-28T03:30:00'),
         ]:
             pin['scheduled_at']=stored
             row=next(csv.DictReader(io.StringIO(s.csv_text([pin]))))
             self.assertEqual(row['Publish date'],expected)
+
+    def test_old_new_york_and_utc_batches_download_as_cet_without_mutating_snapshot(self):
+        pin=self.pin();pin.update(title='Phở, "family style"',description='Line one\nLine two',scheduled_at='2031-01-01T04:00:00Z');self.store(pin)
+        result=s.create_csv_batch('KUC',[pin['id']]);before=s.one('SELECT * FROM pins WHERE id=?',(pin['id'],))
+        original=s.one('SELECT * FROM export_batches WHERE id=?',(result['id'],))
+        for legacy_time in ('2030-12-31T23:00:00','2031-01-01T04:00:00'):
+            table=list(csv.reader(io.StringIO(original['csv_content'])));column=table[0].index('Publish date');table[1][column]=legacy_time
+            stream=io.StringIO();csv.writer(stream).writerows(table);snapshot=stream.getvalue()
+            with s.db() as c:c.execute('UPDATE export_batches SET csv_content=? WHERE id=?',(snapshot,result['id']))
+            with patch.object(s,'wp_request') as wp,patch.object(s,'pinterest') as pinterest:
+                _,content=s.batch_csv(result['id']);wp.assert_not_called();pinterest.assert_not_called()
+            downloaded=list(csv.reader(io.StringIO(content)))
+            self.assertEqual(downloaded[1][column],'2031-01-01T05:00:00')
+            for index in range(len(table[0])):
+                if index!=column:self.assertEqual(downloaded[1][index],table[1][index])
+            self.assertEqual(s.one('SELECT csv_content FROM export_batches WHERE id=?',(result['id'],))['csv_content'],snapshot)
+            self.assertEqual(s.one('SELECT * FROM pins WHERE id=?',(pin['id'],)),before)
+            self.assertEqual(s.batch_csv(result['id'])[1],content)
+
+    def test_saved_batch_with_unrecognized_date_is_not_silently_rewritten(self):
+        result=s.create_csv_batch('KUC',[self.pin()['id']])
+        batch=s.one('SELECT * FROM export_batches WHERE id=?',(result['id'],))
+        table=list(csv.reader(io.StringIO(batch['csv_content'])));table[1][table[0].index('Publish date')]='2030-07-09T15:00:00'
+        stream=io.StringIO();csv.writer(stream).writerows(table)
+        with s.db() as c:c.execute('UPDATE export_batches SET csv_content=? WHERE id=?',(stream.getvalue(),result['id']))
+        with self.assertRaisesRegex(ValueError,'locked Pin'):s.batch_csv(result['id'])
 
     def test_limited_keeps_two_approvals_and_blocks_another(self):
         pins=[self.pin(index) for index in (1,2,3)];self.assign(limited=True,annual_limit=2)
@@ -223,7 +253,8 @@ class CsvPublishingTests(unittest.TestCase):
             batch=post('batch',{'site':'KUC','ids':[created['id']]})
             with opener.open(base+batch['download_url']) as response:
                 self.assertIn('attachment',response.headers['Content-Disposition'])
-                self.assertIn('2030-07-01T06:00:00',response.read().decode())
+                self.assertIn('-CET-CEST.csv',response.headers['Content-Disposition'])
+                self.assertIn('2030-07-01T12:00:00',response.read().decode())
             with self.assertRaises(HTTPError):post('save',{'id':created['id'],'title':'Locked'})
             with self.assertRaises(HTTPError):post('use-media',{'id':created['id'],'url':'https://keepupcooking.com/other.jpg'})
             draft=self.pin(5,status='draft')

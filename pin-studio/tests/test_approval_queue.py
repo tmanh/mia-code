@@ -115,6 +115,51 @@ class ApprovalQueueTests(unittest.TestCase):
         with patch.object(s,'wp_request',side_effect=unknown):s.process_next_approval()
         self.assertEqual(self.job(p)['status'],'uncertain');self.assertFalse(s.queue_approvals([p['id']])['accepted'])
 
+    def test_confirmed_missing_upload_can_be_retried_and_duplicate_click_is_idempotent(self):
+        p=self.pin();s.queue_approvals([p['id']])
+        def unknown(*args,**kwargs):
+            s.APPROVAL_CONTEXT.upload_attempted=True
+            raise TimeoutError('Timed out')
+        with patch.object(s,'wp_request',side_effect=unknown):s.process_next_approval()
+        self.assertEqual(self.job(p)['status'],'uncertain')
+        for confirmation in (None,False,'true',1):
+            with self.assertRaisesRegex(ValueError,'Confirm'):s.retry_upload_approval(p['id'],confirmation)
+        self.assertEqual(self.job(p)['status'],'uncertain')
+        self.assertFalse(s.queue_approvals([p['id']])['accepted'])
+        with patch.object(s,'wp_request',side_effect=self.remote) as remote:
+            self.assertEqual(s.retry_upload_approval(p['id'],True)['accepted'],[p['id']])
+            self.assertEqual(s.retry_upload_approval(p['id'],True)['accepted'],[p['id']])
+            remote.assert_not_called()
+            s.process_next_approval();self.assertFalse(s.process_next_approval())
+            self.assertEqual(remote.call_count,1)
+        saved=s.one('SELECT * FROM pins WHERE id=?',(p['id'],))
+        self.assertEqual(saved['status'],'ready');self.assertTrue(saved['media_url'])
+        self.assertEqual(saved['image_webp'],p['image_webp']);self.assertEqual(self.job(p)['status'],'approved')
+
+    def test_retry_timeout_requires_another_review_and_does_not_retry_itself(self):
+        p=self.pin();s.queue_approvals([p['id']])
+        def unknown(*args,**kwargs):
+            s.APPROVAL_CONTEXT.upload_attempted=True
+            raise TimeoutError('Timed out')
+        with patch.object(s,'wp_request',side_effect=unknown) as remote:
+            s.process_next_approval();s.retry_upload_approval(p['id'],True);s.process_next_approval()
+            self.assertEqual(remote.call_count,2);self.assertFalse(s.process_next_approval())
+        self.assertEqual(self.job(p)['status'],'uncertain')
+        self.assertFalse(s.queue_approvals([p['id']])['accepted'])
+
+    def test_retry_reuses_reconciled_media_and_preserves_validation(self):
+        p=self.pin();s.queue_approvals([p['id']])
+        with s.db() as c:c.execute("UPDATE approval_jobs SET status='uncertain' WHERE pin_id=?",(p['id'],))
+        p['media_url']='https://keepupcooking.com/recovered.webp';self.store(p)
+        with patch.object(s,'wp_request') as remote:
+            s.retry_upload_approval(p['id'],True);s.process_next_approval();remote.assert_not_called()
+        self.assertEqual(self.job(p)['status'],'approved')
+        invalid=self.pin(title='')
+        self.assertFalse(s.retry_upload_approval(invalid['id'],True)['accepted'])
+        self.assertIn('title',self.job(invalid)['error'])
+        with self.assertRaisesRegex(ValueError,'one missing upload'):
+            s.queue_approvals([p['id'],invalid['id']],missing_upload_confirmed=True)
+
     def test_shared_hosted_image_cannot_be_removed_during_approval(self):
         first=self.pin();second=self.pin()
         for p in (first,second):p['media_url']='https://keepupcooking.com/uploads/shared.webp';self.store(p)
@@ -143,6 +188,8 @@ class ApprovalQueueTests(unittest.TestCase):
             return opener.open(Request(base+'/api/'+path,data=json.dumps(body).encode(),headers=headers),timeout=2)
         try:
             with self.assertRaises(HTTPError):post('approval-queue',{'ids':[p['id']]},False)
+            with self.assertRaises(HTTPError):post('approval-retry',{'id':p['id'],'upload_not_found':True},False)
+            with self.assertRaises(HTTPError):post('approval-retry',{'id':p['id'],'upload_not_found':False})
             with post('approval-queue',{'ids':[p['id']]}) as response:self.assertEqual(json.load(response)['accepted'],[p['id']])
             with opener.open(base+'/api/state') as response:state=json.load(response)
             self.assertEqual(state['approval_jobs'][0]['status'],'queued');self.assertNotIn('snapshot',state['approval_jobs'][0])
@@ -154,6 +201,15 @@ class ApprovalQueueTests(unittest.TestCase):
             self.assertEqual(approved['status'],'ready');self.assertTrue(approved['manual_approved_at'])
             with post('save',{'id':p['id'],'title':'Reviewed next version'}) as response:changed=json.load(response)
             self.assertEqual(changed['status'],'draft');self.assertFalse(changed['manual_approved_at'])
+            with s.db() as c:
+                c.execute("UPDATE approval_jobs SET status='uncertain' WHERE pin_id=?",(p['id'],))
+                c.execute("UPDATE pins SET media_url='' WHERE id=?",(p['id'],))
+            with post('approval-queue',{'ids':[p['id']]}) as response:self.assertFalse(json.load(response)['accepted'])
+            with patch.object(s,'wp_request',side_effect=self.remote) as remote:
+                with post('approval-retry',{'id':p['id'],'upload_not_found':True}) as response:self.assertEqual(json.load(response)['accepted'],[p['id']])
+                # The earlier successful approval cached this exact image.
+                s.process_next_approval();remote.assert_not_called()
+            self.assertEqual(self.job(p)['status'],'approved')
         finally:
             httpd.shutdown();httpd.server_close();thread.join();s.PORT=old_port
 
